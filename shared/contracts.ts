@@ -5,6 +5,7 @@ export const MAX_SHEET_CELLS = 20000;
 export const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 export type ContextMode = 'sheet' | 'selection' | 'none';
 export const DEFAULT_MODEL = 'gemini-helium';
+export const modelIdSchema = z.string().regex(/^gemini-[a-z0-9.-]+$/).max(100);
 export const cellSchema = z.union([z.string().max(32767), z.number().finite(), z.boolean()]);
 export type Cell = z.infer<typeof cellSchema>;
 export type Matrix = Cell[][];
@@ -107,7 +108,7 @@ export type Answer = z.infer<typeof answerSchema>;
 
 export const requestSchema = z.object({
   prompt: z.string().trim().min(1).max(8000),
-  model: z.string().regex(/^gemini-[a-z0-9.-]+$/).max(100).optional(),
+  model: modelIdSchema.optional(),
   selection: selectionSchema.nullable(),
   history: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(16000) })).max(12).default([]),
 });

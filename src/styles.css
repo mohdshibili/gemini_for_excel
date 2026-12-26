@@ -250,6 +250,9 @@ svg { flex-shrink: 0; }
 .key-field input { width: 100%; min-width: 0; border: 0; background: transparent; font-size: 12px; min-height: 46px; outline-offset: 0; }
 .key-field .text-button { color: var(--green); font-size: 11px; }
 .field-help { font-size: 11px; line-height: 1.7; color: var(--muted); margin: 9px 0; }
+.connection-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+.remember-key { display: flex; align-items: center; gap: 8px; padding: 8px 0; font-size: 12px; cursor: pointer; }
+.remember-key input { margin: 0; accent-color: var(--green); }
 .inline-link { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--green); margin-top: 2px; text-underline-offset: 3px; }
 .model-label { margin-top: 22px; }
 .text-input { border: 1px solid var(--line-strong); padding: 12px; border-radius: 8px; width: 100%; font-size: 13px; background: var(--surface-raised); }

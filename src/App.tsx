@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowDownToLine, ArrowRight, ArrowUp, Asterisk, ChartColumn, Check, CheckCheck, ChevronDown, Copy, ExternalLink, FileSpreadsheet, Grid2X2, KeyRound, LoaderCircle, MessageSquarePlus, Monitor, Moon, RotateCcw, Settings2, ShieldCheck, Square, Sun, Table2, WandSparkles, X } from 'lucide-react';
-import { type Answer, type CellFormat, type ContextMode, type Selection, DEFAULT_MODEL, MAX_REQUEST_BYTES, columnName, literalCell, parseRange, validateAnswer } from '../shared/contracts';
+import { type Answer, type CellFormat, type ContextMode, type Selection, DEFAULT_MODEL, MAX_REQUEST_BYTES, columnName, literalCell, modelIdSchema, parseRange, validateAnswer } from '../shared/contracts';
 import { connectWorkbook, DemoWorkbook, type Workbook } from './workbook';
 import { demoAnswer } from './demo';
 import { useTheme, type ThemePreference } from './theme';
+import { loadConnection, storeConnection, type Connection } from './connection';
 
 type Message = { id: string; role: 'user' | 'assistant'; text: string; answer?: Answer; snapshot?: Selection | null; sample?: boolean; applied?: boolean };
 const ChartPreview = lazy(() => import('./ChartPreview'));
@@ -25,8 +26,8 @@ export function App() {
   const [notice, setNotice] = useState('');
   const [settings, setSettings] = useState(false);
   const [help, setHelp] = useState(false);
-  const [key, setKey] = useState('');
-  const [model, setModel] = useState(DEFAULT_MODEL);
+  const [connection, setConnection] = useState<Connection>({ key: '', model: DEFAULT_MODEL, rememberKey: true });
+  const { key, model } = connection;
   const [serverKey, setServerKey] = useState(false);
   const [configReady, setConfigReady] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -42,12 +43,19 @@ export function App() {
   useEffect(() => {
     let alive = true;
     connectWorkbook().then((w) => { if (alive) setWorkbook(w); }).catch((e) => { if (alive) setBootError(errorText(e)); });
-    fetch('/api/config').then(async (response) => {
-      if (!response.ok) throw new Error('The local API server is unavailable. Run npm run dev.');
+    const configRequest = fetch('/api/config', { signal: AbortSignal.timeout?.(10000) }).then(async (response): Promise<{ configured: boolean; model: string }> => {
+      if (!response.ok) throw new Error('Could not load the server settings.');
       return response.json();
-    }).then((config: { configured: boolean; model: string }) => {
-      if (alive) { setServerKey(config.configured); setModel(config.model); setConfigReady(true); }
-    }).catch((e) => { if (alive) { setError(errorText(e)); setConfigReady(true); } });
+    });
+    void Promise.allSettled([configRequest, loadConnection()]).then(([config, saved]) => {
+      if (!alive) return;
+      const defaults = config.status === 'fulfilled' ? config.value : { configured: false, model: DEFAULT_MODEL };
+      setServerKey(defaults.configured);
+      setConnection((saved.status === 'fulfilled' && saved.value) || { key: '', model: defaults.model, rememberKey: true });
+      if (saved.status === 'rejected') setError('Could not read the saved connection in this profile. Open Settings to enter it again.');
+      else if (config.status === 'rejected') setError('Could not load the server settings. Check your connection.');
+      setConfigReady(true);
+    });
     return () => { alive = false; controller.current?.abort(); };
   }, []);
 
@@ -126,6 +134,19 @@ export function App() {
   const newChat = () => { if (busy || applying) return; setMessages([]); setError(''); setPrompt(''); input.current?.focus(); };
   const copy = async (text: string) => { try { await navigator.clipboard.writeText(text); setNotice('Copied to clipboard.'); } catch { setError('Clipboard access is unavailable. Select and copy the text instead.'); } };
 
+  async function saveConnection(next: Connection) {
+    try {
+      await storeConnection(next);
+      setError('');
+      setNotice(next.rememberKey || !next.key ? 'Connection saved on this device.' : 'Model saved. Key is for this session only.');
+    } catch {
+      setNotice('');
+      setError('This profile could not save your connection. These settings work for this session only. Previously saved settings were not changed.');
+    }
+    setConnection(next);
+    setSettings(false);
+  }
+
   if (bootError) return <main className="boot-state"><Asterisk size={40} /><h1>Let’s connect to Excel.</h1><p>{bootError}</p><a className="primary-button" href="/">Open browser demo <ArrowRight size={16} /></a></main>;
   if (!workbook) return <main className="boot-state"><LoaderCircle className="spin" size={28} /><p>Opening your workspace…</p></main>;
 
@@ -138,7 +159,7 @@ export function App() {
           <div className="toolbar-actions">
             {messages.length > 0 && <button className="icon-button" aria-label="New conversation" title="New conversation" disabled={busy || applying} onClick={newChat}><MessageSquarePlus size={17} /></button>}
             <button className="icon-button" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} title="Switch theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}</button>
-            <button className="icon-button" aria-label="Settings" title="Settings" onClick={() => setSettings(true)}><Settings2 size={17} /></button>
+            <button className="icon-button" aria-label="Settings" title="Settings" disabled={!configReady} onClick={() => setSettings(true)}><Settings2 size={17} /></button>
           </div>
         </header>
         <div className={`chat-scroll${messages.length === 0 ? ' empty' : ''}`} ref={conversation}>
@@ -167,12 +188,12 @@ export function App() {
               {busy ? <button type="button" className="send-button" aria-label="Stop request" onClick={() => controller.current?.abort()}><Square size={14} fill="currentColor" /></button> : <button className="send-button" aria-label="Send message" title="Send message (Enter)" type="submit" disabled={!prompt.trim() || !configReady || applying}><ArrowUp size={18} /></button>}
             </div>
           </form>
-          <p className="composer-footnote">{sample ? <>Local demo · <button onClick={() => setSettings(true)}>Connect Gemini</button></> : contextMode === 'sheet' ? 'Shares used cells and chat with Gemini.' : contextMode === 'selection' ? 'Shares selected cells and chat with Gemini.' : 'Shares chat only. No cells are sent.'}</p>
+          <p className="composer-footnote">{sample ? <>Local demo · <button disabled={!configReady} onClick={() => setSettings(true)}>Connect Gemini</button></> : contextMode === 'sheet' ? 'Shares used cells and chat with Gemini.' : contextMode === 'selection' ? 'Shares selected cells and chat with Gemini.' : 'Shares chat only. No cells are sent.'}</p>
         </div>
       </aside>
     </main>
     {notice && <div className="toast" role="status"><Check size={16} />{notice}</div>}
-    {settings && <SettingsDialog apiKey={key} model={model} serverKey={serverKey} theme={preference} onThemeChange={setTheme} onClose={() => setSettings(false)} onSave={(newKey, newModel) => { setKey(newKey); setModel(newModel); setSettings(false); setError(''); setNotice('Connection settings saved for this session.'); }} />}
+    {settings && <SettingsDialog connection={connection} serverKey={serverKey} theme={preference} onThemeChange={setTheme} onClose={() => setSettings(false)} onSave={saveConnection} />}
     {help && <Dialog title="Bring Gemini into Excel" onClose={() => setHelp(false)}><p className="dialog-intro">Keep the local server running, then load the add-in in Microsoft Excel.</p><ol className="setup-steps"><li><strong>Connect your key</strong><p>Open Settings and paste a Gemini API key, or set <code>GEMINI_API_KEY</code> in your <code>.env</code> file.</p></li><li><strong>Enable local HTTPS</strong><p>Run <code>npm run certs</code>, set <code>HTTPS=true</code> in <code>.env</code>, then restart <code>npm run dev</code>.</p></li><li><strong>Load the add-in</strong><p>On Windows with Excel installed, run <code>npm run sideload</code>. Or upload <code>manifest.xml</code> through Excel on the web’s add-in upload option.</p></li><li><strong>Open your assistant</strong><p>Choose <strong>Gemini</strong> on Excel’s Home ribbon. Select cells and ask your first question.</p></li></ol><a className="secondary-button" href="https://learn.microsoft.com/office/dev/add-ins/testing/sideload-office-add-ins-for-testing" target="_blank" rel="noreferrer">Microsoft sideloading guide <ExternalLink size={15} /></a></Dialog>}
   </div>;
 }
@@ -238,32 +259,42 @@ function WorkbookPreview({ workbook, revision, onError, onReset, onHelp }: { wor
 function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => dialog?.close(); }, []);
-  return <dialog ref={ref} className="dialog" onCancel={onClose} onClick={(e) => { if (e.target === e.currentTarget) { const bounds = e.currentTarget.getBoundingClientRect(); if (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom) onClose(); } }} aria-labelledby="dialog-title"><div className="dialog-header"><h2 id="dialog-title">{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={onClose}><X size={19} /></button></div>{children}</dialog>;
+  return <dialog ref={ref} className="dialog" onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(e) => { if (e.target === e.currentTarget) { const bounds = e.currentTarget.getBoundingClientRect(); if (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom) onClose(); } }} aria-labelledby="dialog-title"><div className="dialog-header"><h2 id="dialog-title">{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={onClose}><X size={19} /></button></div>{children}</dialog>;
 }
 
-function SettingsDialog({ apiKey, model, serverKey, theme, onThemeChange, onClose, onSave }: { apiKey: string; model: string; serverKey: boolean; theme: ThemePreference; onThemeChange: (theme: ThemePreference) => void; onClose: () => void; onSave: (key: string, model: string) => void }) {
-  const [draftKey, setDraftKey] = useState(apiKey);
-  const [draftModel, setDraftModel] = useState(model);
+function SettingsDialog({ connection, serverKey, theme, onThemeChange, onClose, onSave }: { connection: Connection; serverKey: boolean; theme: ThemePreference; onThemeChange: (theme: ThemePreference) => void; onClose: () => void; onSave: (next: Connection) => Promise<void> }) {
+  const [draftKey, setDraftKey] = useState(connection.key);
+  const [draftModel, setDraftModel] = useState(connection.model);
+  const [rememberKey, setRememberKey] = useState(connection.rememberKey);
+  const [saving, setSaving] = useState(false);
   const [show, setShow] = useState(false);
   const [error, setError] = useState('');
-  return <Dialog title="Settings" onClose={onClose}>
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    const model = draftModel.trim();
+    if (!modelIdSchema.safeParse(model).success) { setError('Enter a valid Gemini model ID.'); return; }
+    setSaving(true);
+    void onSave({ key: draftKey.trim(), model, rememberKey });
+  }
+  return <Dialog title="Settings" onClose={() => { if (!saving) onClose(); }}>
     <fieldset className="appearance-field">
       <legend className="field-label">Appearance</legend>
       <div className="theme-options">{([{ value: 'light', label: 'Light', icon: Sun }, { value: 'dark', label: 'Dark', icon: Moon }, { value: 'system', label: 'Auto', icon: Monitor }] as const).map((option) => <label className="theme-option" key={option.value}><input type="radio" name="appearance" value={option.value} checked={theme === option.value} onChange={() => onThemeChange(option.value)} /><span><option.icon size={18} />{option.label}</span></label>)}</div>
       <p className="field-help">Saved on this device. Auto follows Excel’s theme where available, otherwise your system.</p>
     </fieldset>
-    <form onSubmit={(e) => { e.preventDefault(); if (!/^gemini-[a-z0-9.-]+$/.test(draftModel.trim())) { setError('Enter a valid Gemini model ID.'); return; } onSave(draftKey.trim(), draftModel.trim()); }}>
+    <form onSubmit={submit}><fieldset className="connection-fields" disabled={saving}>
       <label className="field-label" htmlFor="api-key">Gemini API key {serverKey && <span>Server key configured</span>}</label>
       <div className="key-field"><KeyRound size={17} /><input autoComplete="off" spellCheck={false} id="api-key" type={show ? 'text' : 'password'} value={draftKey} maxLength={256} placeholder={serverKey ? 'Optional: override server key' : 'Paste your API key'} onChange={(e) => setDraftKey(e.target.value)} /><button type="button" className="text-button" aria-label={show ? 'Hide API key' : 'Show API key'} onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button></div>
-      <p className="field-help">Kept in memory for this tab only. For a persistent connection, use your server’s <code>.env</code> file.</p>
+      <label className="remember-key"><input type="checkbox" checked={rememberKey} onChange={(event) => setRememberKey(event.target.checked)} />Remember key on this device</label>
       <a className="inline-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get a key in Google AI Studio <ExternalLink size={13} /></a>
       <label className="field-label model-label" htmlFor="model">Model</label>
       <input className="text-input" id="model" value={draftModel} onChange={(e) => setDraftModel(e.target.value)} list="models" required maxLength={100} />
       <datalist id="models"><option value="gemini-helium" /><option value="gemini-3.8-flash" /><option value="gemini-3.5-flash-lite" /><option value="gemini-4-neon" /></datalist>
-      <p className="field-help">Use a text model available to your API project.</p>
+      <p className="field-help">Your model choice is saved in this Excel or browser profile.</p>
       <div className="data-note"><ShieldCheck size={18} /><p>Whole sheet shares the active sheet’s used range, up to 20,000 cells. Selection shares up to 2,000 selected cells. No cells shares only your prompt and recent chat. Other worksheets are not included.</p></div>
       {error && <p className="field-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" className="text-button" disabled={!draftKey} onClick={() => { setDraftKey(''); }}>Clear key</button><button className="primary-button" type="submit">Save connection <ArrowRight size={16} /></button></div>
-    </form>
+      <div className="dialog-actions"><button type="button" className="text-button" disabled={!draftKey} onClick={() => { setDraftKey(''); }}>Clear key</button><button className="primary-button" type="submit">{saving ? 'Saving…' : 'Save connection'} <ArrowRight size={16} /></button></div>
+    </fieldset></form>
   </Dialog>;
 }

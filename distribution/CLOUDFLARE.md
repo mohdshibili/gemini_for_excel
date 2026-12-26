@@ -1,6 +1,6 @@
 # Host Gemini for Excel on Cloudflare Pages
 
-Pages serves the interface over HTTPS. Pages Functions run the Gemini proxy, using the same request and proposal validation as the local server. Each person enters their own Gemini API key in Settings; the hosted app does not use a shared `GEMINI_API_KEY` secret. Keys stay in tab memory and are passed through the Function to Google for each request.
+Pages serves the interface over HTTPS. Pages Functions run the Gemini proxy, using the same request and proposal validation as the local server. Each person enters their own Gemini API key in Settings; the hosted app does not use a shared `GEMINI_API_KEY` secret. **Save connection** remembers the model and, if **Remember key on this device** is checked, the encrypted key in the current Excel or browser profile. Chat requests pass the user's key through the Function to Google.
 
 ## Deploy from this folder
 
@@ -57,8 +57,8 @@ The project name must match `name` in `wrangler.jsonc`. The root `functions/` di
 
 - Default model: `GEMINI_MODEL` in `wrangler.jsonc`, or override it in the add-in's Settings with a model available to your Google account.
 - No database, Node server, or API-key environment variable is required on Cloudflare. The original `.env`/Express setup remains available for local installations.
-- `/api/config` always reports `configured: false` because there is no shared key. The interface recognizes the user's in-memory key after they save it in Settings. Chat requests require `x-gemini-key` and cannot use a host-level secret as fallback.
-- Gemini requests and selected cells pass through Cloudflare to Google. The application does not write chat, workbook data, or keys to storage or logs.
+- `/api/config` always reports `configured: false` because there is no shared key. A saved user model takes precedence over the configured default. Chat requests require `x-gemini-key` and cannot use a host-level secret as fallback.
+- Gemini requests and selected cells pass through Cloudflare to Google. The Pages Function does not write chat, workbook data, or keys to storage or logs.
 - Pages Function requests use your Cloudflare plan's Workers allowance; Gemini calls use each caller's Google quota/billing. The Express server's in-memory rate limiter is local-server only, not a global Pages rate limit.
 - Assets remain embeddable in Excel: `_headers` intentionally has no `X-Frame-Options: DENY/SAMEORIGIN` or restrictive `frame-ancestors` policy.
 

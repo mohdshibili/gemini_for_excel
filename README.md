@@ -6,7 +6,7 @@ The browser preview includes an interactive sample workbook and clearly labeled 
 
 ## Appearance
 
-Use the **sun / moon button** at the top of the assistant to switch between light and dark. **Settings → Appearance** also offers **Auto**, which follows Excel's theme when supported and otherwise your system. The theme choice is saved on this device; API keys and conversations stay in memory. Chat, change previews, charts, and settings all follow the selected theme.
+Use the **sun / moon button** at the top of the assistant to switch between light and dark. **Settings → Appearance** also offers **Auto**, which follows Excel's theme when supported and otherwise your system. The theme choice is saved on this device. Chat, change previews, charts, and settings all follow the selected theme.
 
 ## Start locally
 
@@ -20,7 +20,7 @@ npm run dev
 
 Open **http://localhost:3000**. To enable Gemini, either:
 
-- Open **Settings** in the sidebar and paste a key from [Google AI Studio](https://aistudio.google.com/apikey). It stays in memory until the tab reloads.
+- Open **Settings**, paste a key from [Google AI Studio](https://aistudio.google.com/apikey), choose your model, and select **Save connection**. Reopening the pane in the same profile restores both. Uncheck **Remember key on this device** before saving for a session-only key; the model is still remembered. To remove the saved key, choose **Clear key → Save connection**.
 - Set `GEMINI_API_KEY` in `.env`, then restart the server. The key remains server-side and is never bundled into the frontend.
 
 The default model is `gemini-helium`. Override `GEMINI_MODEL` in `.env` or enter an available text model ID in Settings. API availability and billing depend on your Google project. Requests use the Gemini Interactions API with structured JSON output and `store: false`.
@@ -81,7 +81,7 @@ Once deployed, download **`https://YOUR-PROJECT.pages.dev/manifest.xml`** and up
 
 - **Whole sheet** (default) reads the active sheet’s entire used range, including values, formulas, and sheet/address metadata. No highlighted range is needed. Formatting-only empty cells outside that range are not included. Supports up to **20,000 cells** in the used rectangle; larger sheets show a clear limit instead of silently truncating data. Empty sheets are represented by blank A1.
 - **Selection** reads only the selected rectangle (up to **2,000 cells**). **No cells** allows general Excel questions without sharing cell data. Other worksheets are not included in any mode.
-- Reads fresh context immediately before each request, then sends it with the prompt and up to 12 recent chat messages to Google. Prior cell snapshots are not resent; prior replies may still contain data. Requests have a **2 MB** limit. Conversation and session keys are not saved to browser storage.
+- Reads fresh context immediately before each request, then sends it with the prompt and up to 12 recent chat messages to Google. Prior cell snapshots are not resent; prior replies may still contain data. Requests have a **2 MB** limit. Conversations are not saved. Remembered API keys are encrypted using Web Crypto; the ciphertext and non-exportable key are kept in the add-in’s IndexedDB, outside the workbook. Excel and a standalone browser may have separate storage. If storage is blocked, Settings reports that changes are session-only.
 - For numeric questions, Gemini can request a read-only calculation: count, sum, average, minimum or maximum, optionally grouped by an aligned column. The server calculates from the same shared snapshot and returns the result to Gemini. One prompt can use up to three Gemini API calls (within one 60-second deadline); the agent cannot expand its access or apply its own proposals.
 - Validates model output on the server and again before applying. Proposals stay pinned to the original worksheet ID even if the active sheet or selection moves. Selection-mode edits stay inside that range. Whole-sheet proposals may add data to empty destinations elsewhere on the same sheet; these destinations are checked before writing.
 - Checks the original cell values and formulas before writing; stale proposals are rejected. Excel coauthoring changes can still occur between the check and write because Office.js does not offer transactional compare-and-swap.

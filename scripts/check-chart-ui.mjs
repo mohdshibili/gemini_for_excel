@@ -64,6 +64,11 @@ try {
   const pending = new Map();
   const errors = [];
   const requests = [];
+  const testKey = 'test-only-connection-key';
+  let usedTestKey = false;
+  let mockHost = false;
+  let serverConfigured = true;
+  let configStatus = 200;
   function send(method, params = {}, sessionId = session) {
     return new Promise((resolve, reject) => {
       const messageId = ++id;
@@ -86,7 +91,10 @@ try {
       const office = url.includes('appsforoffice.microsoft.com');
       const chat = url.endsWith('/api/chat');
       const input = chat ? JSON.parse(message.params.request.postData) : null;
-      if (input) requests.push(input);
+      if (input) {
+        requests.push(input);
+        usedTestKey = Object.entries(message.params.request.headers).some(([name, value]) => name.toLowerCase() === 'x-gemini-key' && value === testKey);
+      }
       const answer = input && /color/i.test(input.prompt) ? {
         message: 'Review the header, body, and total colors. All values and formulas are preserved.',
         actions: input.selection ? [
@@ -98,16 +106,20 @@ try {
         message: 'Here’s the sales data for your selected range. Review the cells below, then apply the changes to your workbook.',
         actions: [{ kind: 'values', label: 'Sales by month and region', range: 'C4:G14', cells: excelSample }],
       };
-      const body = office ? officeStub : JSON.stringify(chat ? answer : { configured: url.includes('config') && Boolean(mockHost), model: 'gemini-3.5-flash-lite' });
-      void send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: office ? 'text/javascript' : 'application/json' }], body: Buffer.from(body).toString('base64') }).catch((error) => errors.push(error.message));
+      const body = office ? officeStub : JSON.stringify(chat ? answer : { configured: mockHost && serverConfigured, model: 'gemini-3.5-flash-lite' });
+      void send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: url.endsWith('/api/config') ? configStatus : 200, responseHeaders: [{ name: 'Content-Type', value: office ? 'text/javascript' : 'application/json' }], body: Buffer.from(body).toString('base64') }).catch((error) => errors.push(error.message));
     }
   });
-  const target = await send('Target.createTarget', { url: 'about:blank' });
-  session = (await send('Target.attachToTarget', { targetId: target.targetId, flatten: true })).sessionId;
-  await send('Page.enable');
-  await send('Runtime.enable');
-  let mockHost = false;
-  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }, { urlPattern: 'https://appsforoffice.microsoft.com/*' }] });
+  let targetId;
+  async function openPane() {
+    if (targetId) await send('Target.closeTarget', { targetId }, null);
+    ({ targetId } = await send('Target.createTarget', { url: 'about:blank' }, null));
+    session = (await send('Target.attachToTarget', { targetId, flatten: true }, null)).sessionId;
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }, { urlPattern: 'https://appsforoffice.microsoft.com/*' }] });
+  }
+  await openPane();
   const evaluate = async (expression) => {
     const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
@@ -262,13 +274,83 @@ try {
     await hasTheme('light');
     console.log(`PASS ${width}px Excel mock: Office dark theme, legacy colors, system fallback, table headers, composer and overflow`);
   }
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `Storage.prototype.getItem = Storage.prototype.setItem = () => { throw new DOMException('Blocked', 'SecurityError'); };` });
-  await send('Page.reload');
+  // Destroy the pane between checks: a new document must restore both the settings UI and the chat request.
+  const reopenExcel = async (initScript) => {
+    await openPane();
+    if (initScript) await send('Page.addScriptToEvaluateOnNewDocument', { source: initScript });
+    await send('Page.navigate', { url: `${process.env.CHECK_URL || 'http://localhost:3000'}/?host=excel` });
+    await wait('document.querySelector(".excel-host [aria-label=Settings]:not(:disabled)")');
+  };
+  const edit = async (selector, text) => {
+    await evaluate(`document.querySelector(${JSON.stringify(selector)}).select()`);
+    await send('Input.insertText', { text });
+  };
+  const openSettings = () => click('[aria-label="Settings"]');
+  const saveSettings = async () => {
+    await click('dialog button[type="submit"]');
+    await wait('!document.querySelector("dialog")');
+  };
+  serverConfigured = false;
+  await reopenExcel();
+  await openSettings();
+  assert.equal(await evaluate('document.querySelector("#model").value'), 'gemini-3.5-flash-lite');
+  await edit('#api-key', testKey);
+  await edit('#model', 'gemini-profile-test');
+  await saveSettings();
+  await reopenExcel();
+  await openSettings();
+  assert.equal(await evaluate('document.querySelector("#api-key").value'), testKey);
+  assert.equal(await evaluate('document.querySelector("#model").value'), 'gemini-profile-test');
+  await edit('#api-key', 'unsaved-draft');
+  await click('[aria-label="Close dialog"]');
+  await submit('add colors');
+  assert.ok(usedTestKey, 'The first chat in a new pane uses the saved key');
+  assert.equal(requests.at(-1).model, 'gemini-profile-test', 'Saved model takes priority over server config');
+
+  configStatus = 503;
+  await reopenExcel();
+  await openSettings();
+  assert.equal(await evaluate('document.querySelector("#api-key").value'), testKey, 'A config outage does not erase the connection');
+  await click('.dialog-actions .text-button');
+  await saveSettings();
+  configStatus = 200;
+  await reopenExcel();
+  await openSettings();
+  assert.equal(await evaluate('document.querySelector("#api-key").value'), '');
+  assert.equal(await evaluate('document.querySelector("#model").value'), 'gemini-profile-test', 'Clearing the key preserves the model');
+
+  await edit('#api-key', testKey);
+  await click('.remember-key input');
+  await edit('#model', 'gemini-session-test');
+  await saveSettings();
+  await submit('add colors');
+  assert.ok(usedTestKey, 'Opt-out still allows chat in the current pane');
+  await reopenExcel();
+  await openSettings();
+  assert.equal(await evaluate('document.querySelector(".remember-key input").checked'), false);
+  assert.equal(await evaluate('document.querySelector("#api-key").value'), '');
+  assert.equal(await evaluate('document.querySelector("#model").value'), 'gemini-session-test');
+  await click('[aria-label="Close dialog"]');
+  console.log('PASS connection settings: fresh pane restores key/model, cancelled edits, config failure, clearing, session-only key');
+
+  serverConfigured = true;
+  await reopenExcel(`Storage.prototype.getItem = Storage.prototype.setItem = () => { throw new DOMException('Blocked', 'SecurityError'); }; Object.defineProperty(window, 'indexedDB', { get() { throw new DOMException('Blocked', 'SecurityError'); } });`);
   await wait('document.querySelector(".excel-host .starter:not(:disabled)")');
   await hasTheme('dark');
   await click('[aria-label="Switch to light theme"]');
   await hasTheme('light');
-  console.log('PASS storage unavailable: app loads and manual theme still works');
+  await openSettings();
+  await edit('#api-key', testKey);
+  await edit('#model', 'gemini-blocked-test');
+  await saveSettings();
+  await wait('document.querySelector(".error-banner")?.textContent.includes("for this session only")');
+  await submit('add colors');
+  assert.ok(usedTestKey);
+  assert.equal(requests.at(-1).model, 'gemini-blocked-test');
+  await reopenExcel();
+  await openSettings();
+  assert.equal(await evaluate('document.querySelector("#model").value'), 'gemini-session-test', 'Failed save leaves the prior durable record intact');
+  console.log('PASS storage unavailable: warning, usable session connection, prior settings preserved, manual theme still works');
   assert.deepEqual(errors, [], 'No uncaught browser exceptions');
   await send('Browser.close');
 } finally {
