@@ -5,26 +5,28 @@ import { type ChartAction, type Selection } from '../shared/contracts';
 afterEach(() => vi.unstubAllGlobals());
 
 function host(values: (string | number)[][] = [[5, 10]], address = 'A1:B1') {
-  const target = { values: [] as unknown[][], formulas: [] as unknown[][] };
+  const target = { values: [] as unknown[][], formulas: [] as unknown[][], numberFormat: [] as string[][], format: { fill: { color: '' }, font: { color: '', bold: false, italic: false, size: 11 }, wrapText: false, horizontalAlignment: '', autofitColumns: vi.fn() } };
   const firstSeries = { name: '', setValues: vi.fn(), setXAxisValues: vi.fn() };
   const nextSeries = { name: '', setValues: vi.fn(), setXAxisValues: vi.fn() };
   const chart = { title: { text: '', visible: false }, legend: { visible: false }, width: 0, height: 0, setPosition: vi.fn(), series: { getItemAt: vi.fn(() => firstSeries), add: vi.fn(() => nextSeries) } };
   const chartAdd = vi.fn(() => chart);
   const chartRanges = new Map<string, { address: string }>();
-  const sheet = { id: 'sheet-id', name: 'Renamed sales', load: vi.fn(), charts: { add: chartAdd }, getRange: vi.fn((range: string): unknown => {
+  const sheet = { id: 'sheet-id', name: 'Renamed sales', load: vi.fn(), getUsedRangeOrNullObject: vi.fn(() => original), charts: { add: chartAdd }, getRange: vi.fn((range: string): unknown => {
     if (range === address) return original;
     if (address === 'A1:B1') return target;
     if (!chartRanges.has(range)) chartRanges.set(range, { address: range });
     return chartRanges.get(range);
   }) };
-  const original = { address: `'Renamed sales'!${address}`, values, formulas: values, load: vi.fn(), worksheet: sheet };
+  const original = { ...target, address: `'Renamed sales'!${address}`, cellCount: values.length * values[0].length, isNullObject: false, values, formulas: structuredClone(values), load: vi.fn(), worksheet: sheet };
   const getItem = vi.fn(() => sheet);
   const sync = vi.fn().mockResolvedValue(undefined);
-  const run = vi.fn(async (callback: (context: unknown) => Promise<unknown>) => callback({ workbook: { worksheets: { getItem } }, sync }));
-  vi.stubGlobal('Excel', { run, ChartType: { columnClustered: 'ColumnClustered', barClustered: 'BarClustered', line: 'Line', pie: 'Pie' }, ChartSeriesBy: { columns: 'Columns' } });
+  const getSelectedRange = vi.fn(() => original);
+  const getActiveWorksheet = vi.fn(() => sheet);
+  const run = vi.fn(async (callback: (context: unknown) => Promise<unknown>) => callback({ workbook: { getSelectedRange, worksheets: { getItem, getActiveWorksheet } }, sync }));
+  vi.stubGlobal('Excel', { run, HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, ChartType: { columnClustered: 'ColumnClustered', barClustered: 'BarClustered', line: 'Line', pie: 'Pie' }, ChartSeriesBy: { columns: 'Columns' } });
   const supported = vi.fn(() => true);
   vi.stubGlobal('Office', { context: { requirements: { isSetSupported: supported } } });
-  return { target, getItem, sheet, sync, run, chart, chartAdd, firstSeries, nextSeries, supported };
+  return { target, original, getItem, getSelectedRange, getActiveWorksheet, sheet, sync, run, chart, chartAdd, firstSeries, nextSeries, supported };
 }
 const snapshot: Selection = { sheetId: 'sheet-id', sheetName: 'Sales', address: 'A1:B1', values: [[5, 10]], formulas: [[5, 10]] };
 
@@ -54,6 +56,64 @@ describe('Office.js writes', () => {
     const mock = host();
     await expect(new ExcelWorkbook().apply([{ label: 'Update', kind: 'values', range: 'Z1', cells: [[20]] }], snapshot)).rejects.toThrow('outside');
     expect(mock.run).not.toHaveBeenCalled();
+  });
+});
+
+describe('Whole sheet reads and formatting', () => {
+  it('reads the active used range independently of the selected cell, preserving offset addresses', async () => {
+    const mock = host([[1, 2], [3, 4]], 'C4:D5');
+    mock.getSelectedRange.mockImplementation(() => { throw new Error('Must not read a selection'); });
+    expect(await new ExcelWorkbook().readSheet()).toMatchObject({ scope: 'sheet', sheetId: 'sheet-id', address: 'C4:D5', values: [[1, 2], [3, 4]] });
+    expect(mock.sheet.getUsedRangeOrNullObject).toHaveBeenCalledWith(true);
+    expect(mock.getSelectedRange).not.toHaveBeenCalled();
+  });
+  it('reads an empty sheet as blank A1 and rejects oversized sheets before loading values', async () => {
+    const mock = host([['']], 'A1');
+    mock.original.isNullObject = true;
+    expect(await new ExcelWorkbook().readSheet()).toMatchObject({ scope: 'sheet', address: 'A1', values: [['']] });
+    mock.original.isNullObject = false;
+    mock.original.cellCount = 20001;
+    mock.original.load.mockClear();
+    await expect(new ExcelWorkbook().readSheet()).rejects.toThrow('Whole sheet supports 20,000');
+    expect(mock.original.load).not.toHaveBeenCalledWith('address,values,formulas');
+    mock.original.cellCount = -1; // Office uses -1 when cellCount exceeds a signed 32-bit integer.
+    await expect(new ExcelWorkbook().readSheet()).rejects.toThrow('Whole sheet supports 20,000');
+  });
+  it('applies native fills, fonts, alignment, wrapping and number formats without writing contents', async () => {
+    const mock = host();
+    const format = { fillColor: '#215B41', fontColor: '#FFFFFF', bold: true, italic: false, fontSize: 12, numberFormat: '#,##0.00', horizontalAlignment: 'right' as const, wrapText: true, autofitColumns: true };
+    await new ExcelWorkbook().apply([{ kind: 'format', label: 'Style', range: 'A1', format }], snapshot);
+    expect(mock.target.format.fill.color).toBe('#215B41');
+    expect(mock.target.format.font).toEqual({ color: '#FFFFFF', bold: true, italic: false, size: 12 });
+    expect(mock.target.format.horizontalAlignment).toBe('Right');
+    expect(mock.target.format.wrapText).toBe(true);
+    expect(mock.target.format.autofitColumns).toHaveBeenCalledOnce();
+    expect(mock.target.numberFormat).toEqual([['#,##0.00']]);
+    expect(mock.target.values).toEqual([]);
+    expect(mock.target.formulas).toEqual([]);
+  });
+  it('pins sheet proposals to their original worksheet and detects new data before formatting', async () => {
+    const mock = host();
+    const action = { kind: 'format' as const, label: 'Color', range: 'A1', format: { bold: true } };
+    await new ExcelWorkbook().apply([action], { ...snapshot, scope: 'sheet' });
+    expect(mock.getItem).toHaveBeenCalledWith('sheet-id');
+    expect(mock.getActiveWorksheet).not.toHaveBeenCalled();
+    const changed = host([[5, 10, 30]], 'A1:C1');
+    await expect(new ExcelWorkbook().apply([action], { ...snapshot, scope: 'sheet' })).rejects.toThrow('changed since');
+    expect(changed.target.format.font.bold).toBe(false);
+  });
+  it('supports new destinations on an empty sheet but refuses an unseen formula even when its value is blank', async () => {
+    const mock = host([['']], 'A1');
+    const blank = await new ExcelWorkbook().readSheet();
+    const destination = { values: [['']], formulas: [['']], load: vi.fn() };
+    const originalGet = mock.sheet.getRange.getMockImplementation()!;
+    mock.sheet.getRange.mockImplementation((address) => address === 'B1' ? destination : originalGet(address));
+    const action = { kind: 'values' as const, label: 'Create', range: 'B1', cells: [['Hello']] };
+    await new ExcelWorkbook().apply([action], blank);
+    expect(destination.values).toEqual([['Hello']]);
+    destination.values = [['']]; destination.formulas = [['=""']];
+    await expect(new ExcelWorkbook().apply([action], blank)).rejects.toThrow('no longer empty');
+    expect(destination.values).toEqual([['']]);
   });
 });
 

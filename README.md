@@ -71,21 +71,24 @@ Once deployed, download **`https://YOUR-PROJECT.pages.dev/manifest.xml`** and up
 
 - “Explain the formulas in this selection.”
 - “Summarize these sales figures and identify unusual rows.”
-- “Fill F2:F9 with revenue formulas using the units in D and unit price in E.” Select **A1:F9**, including the output cells, first.
+- “Fill F2:F9 with revenue formulas using the units in D and unit price in E.” Use **Whole sheet**, or select **A1:F9** in **Selection** mode.
 - “Trim leading and trailing spaces from these names, preserving formulas.”
-- “Create a column chart of revenue using month labels.” Select **A1:F9**, keep **Include selected cells** checked, then choose **Create chart** below the preview. Each source row is plotted separately.
+- “Create a column chart of revenue using month labels.” Use **Whole sheet** or include the data in **Selection**, then choose **Create chart** below the preview. Each source row is plotted separately.
+- “Add colors.” Review the proposed header/body/total styling, then choose **Apply changes**.
 
 ## Behavior and limits
 
-- Reads **only the attached selection** (up to 2,000 cells), including cell values, formulas, and sheet/address metadata. Turn off the selection checkbox for general Excel questions.
-- Sends the current selection, prompt, and up to 12 recent chat messages to Google. Prior selections are not resent. Conversation and session keys are not saved to browser storage.
-- Validates model output on the server and again before applying. Changes are confined to the originally attached range and sheet, even if the current selection moves.
+- **Whole sheet** (default) reads the active sheet’s entire used range, including values, formulas, and sheet/address metadata. No highlighted range is needed. Formatting-only empty cells outside that range are not included. Supports up to **20,000 cells** in the used rectangle; larger sheets show a clear limit instead of silently truncating data. Empty sheets are represented by blank A1.
+- **Selection** reads only the selected rectangle (up to **2,000 cells**). **No cells** allows general Excel questions without sharing cell data. Other worksheets are not included in any mode.
+- Reads fresh context immediately before each request, then sends it with the prompt and up to 12 recent chat messages to Google. Prior cell snapshots are not resent; prior replies may still contain data. Requests have a **2 MB** limit. Conversation and session keys are not saved to browser storage.
+- Validates model output on the server and again before applying. Proposals stay pinned to the original worksheet ID even if the active sheet or selection moves. Selection-mode edits stay inside that range. Whole-sheet proposals may add data to empty destinations elsewhere on the same sheet; these destinations are checked before writing.
 - Checks the original cell values and formulas before writing; stale proposals are rejected. Excel coauthoring changes can still occur between the check and write because Office.js does not offer transactional compare-and-swap.
-- Supports plain values, formulas, and **column, bar, line, and pie charts**. Chart previews include the exact source data; choose **Create chart** to insert a native chart on the source worksheet without replacing cells. Excel charts remain linked to their source ranges. Creating charts requires **ExcelApi 1.7**; other features require 1.1.
-- Charts support up to 200 category rows and 6 numeric series from columns inside the attached selection. Exclude headers, blanks, and errors from series. Pie charts require one nonnegative series. Repeated category labels are plotted as separate observations; prepare a summary table first for aggregated totals. Apply source-cell edits before asking for a chart of those cells.
-- No VBA, arbitrary code execution, workbook-wide access, or cell formatting changes.
+- Supports plain values, formulas, **cell formatting**, and **column, bar, line, and pie charts**. Formatting includes fill/text colors, bold, italic, font size, number formats, alignment, wrapping, and column autofit, preserving cell contents. Up to 8 actions per response; 2,000 cells per value/formula/chart action and 20,000 per formatting action. Formatting actions may overlap and are applied in order.
+- Chart previews include the exact source data; choose **Create chart** to insert a native chart on the source worksheet without replacing cells. Excel charts remain linked to their source ranges. Creating charts requires **ExcelApi 1.7**; whole-sheet context requires **1.4**.
+- Charts support up to 200 category rows and 6 numeric series from columns inside the attached data. Exclude headers, blanks, and errors from series. Pie charts require one nonnegative series. Repeated category labels are plotted as separate observations; prepare a summary table first for aggregated totals. Apply source-cell edits before asking for a chart of those cells.
+- No VBA, arbitrary code execution, or automatic access to every worksheet in the workbook.
 - Formula changes are explicit; formula-looking text in value changes is escaped. Review generated formulas before applying. Edits can replace existing cell contents. Excel can reject protected, merged, or incompatible cells; check the workbook after a write error because Office.js does not guarantee rollback.
-- Browser sample data and created charts reset on reload. Sample charts capture the values at creation time. The demo evaluates the sample revenue formulas only; other formulas are displayed as text. Excel evaluates actual formulas.
+- Browser sample data, formatting, and created charts reset on reload. The sample grid is A1:F20. Sample charts capture the values at creation time. The demo evaluates the sample revenue formulas only; other formulas are displayed as text. The browser shows colors, fonts, and alignment; Excel applies actual formulas, number formats, wrapping, and autofit.
 - `New conversation` clears chat but does not revert workbook edits.
 
 ## Commands
@@ -96,7 +99,7 @@ Once deployed, download **`https://YOUR-PROJECT.pages.dev/manifest.xml`** and up
 | `npm run build` | Type-check and build the frontend |
 | `npm start` | Serve the built frontend and Gemini API proxy |
 | `npm test` | Range, proposal, stale-write, proxy, and mocked Gemini tests |
-| `node scripts/check-chart-ui.mjs` | Headless theme, chart, and task-pane smoke checks (requires the dev server and Chrome/Edge; optional `CHROME_PATH`) |
+| `node scripts/check-chart-ui.mjs` | Headless context, formatting, theme, chart, and task-pane checks (requires the dev server and Chrome/Edge; optional `CHROME_PATH`) |
 | `npm run validate:manifest` | Validate the Office XML manifest |
 | `npm run certs` | Install/trust the localhost HTTPS certificate |
 | `npm run sideload` | Sideload into desktop Excel on Windows |

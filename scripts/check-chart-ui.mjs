@@ -1,4 +1,4 @@
-// Isolated, key-free Chrome checks for charts, themes, and Excel-sized panes.
+// Isolated, key-free Chrome checks for context modes, formatting, charts, and themes.
 // Run with the local dev server running: node scripts/check-chart-ui.mjs
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -24,9 +24,17 @@ const officeStub = `
     context: { get officeTheme() { return window.__officeMockTheme; }, requirements: { isSetSupported: () => true },
       document: { addHandlerAsync() {}, removeHandlerAsync() {} } } };
   const values = ${JSON.stringify(excelSample)};
-  const sheet = { id: 'sheet-1', name: 'Sheet1', load() {} };
-  const range = { address: 'Sheet1!C4:G14', cellCount: 55, values, formulas: values, worksheet: sheet, load() {} };
-  window.Excel = { run: async (callback) => callback({ workbook: { getSelectedRange: () => range }, sync: async () => {} }) };
+  window.__selectedAddress = 'A1';
+  window.__officeRanges = {};
+  const sheet = { id: 'sheet-1', name: 'Sheet1', load() {}, getRange: (address) => range(address), getUsedRangeOrNullObject: () => range('C4:G14') };
+  function range(address) {
+    return window.__officeRanges[address] ??= { address: 'Sheet1!' + address, cellCount: address === 'C4:G14' ? 55 : 1, isNullObject: false,
+      values: address === 'C4:G14' ? values : [['']], formulas: address === 'C4:G14' ? values : [['']], worksheet: sheet, load() {},
+      format: { fill: {}, font: {}, autofitColumns() {} } };
+  }
+  window.Excel = { HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, run: async (callback) => callback({ workbook: {
+    getSelectedRange: () => range(window.__selectedAddress), worksheets: { getActiveWorksheet: () => sheet, getItem: () => sheet }
+  }, sync: async () => {} }) };
 `;
 await fs.mkdir(root, { recursive: true });
 const candidates = [process.env.CHROME_PATH, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
@@ -55,6 +63,7 @@ try {
   let session;
   const pending = new Map();
   const errors = [];
+  const requests = [];
   function send(method, params = {}, sessionId = session) {
     return new Promise((resolve, reject) => {
       const messageId = ++id;
@@ -76,10 +85,20 @@ try {
       const url = message.params.request.url;
       const office = url.includes('appsforoffice.microsoft.com');
       const chat = url.endsWith('/api/chat');
-      const body = office ? officeStub : JSON.stringify(chat ? {
+      const input = chat ? JSON.parse(message.params.request.postData) : null;
+      if (input) requests.push(input);
+      const answer = input && /color/i.test(input.prompt) ? {
+        message: 'Review the header, body, and total colors. All values and formulas are preserved.',
+        actions: input.selection ? [
+          { kind: 'format', label: 'Body colors', range: 'C4:G14', format: { fillColor: '#E8F3EC', fontColor: '#173F2D' } },
+          { kind: 'format', label: 'Header', range: 'C4:G4', format: { fillColor: '#215B41', fontColor: '#FFFFFF', bold: true } },
+          { kind: 'format', label: 'Total row', range: 'C14:G14', format: { fillColor: '#D4E8DB', fontColor: '#173F2D', bold: true } },
+        ] : [],
+      } : {
         message: 'Here’s the sales data for your selected range. Review the cells below, then apply the changes to your workbook.',
         actions: [{ kind: 'values', label: 'Sales by month and region', range: 'C4:G14', cells: excelSample }],
-      } : { configured: url.includes('config') && Boolean(mockHost), model: 'gemini-3.5-flash-lite' });
+      };
+      const body = office ? officeStub : JSON.stringify(chat ? answer : { configured: url.includes('config') && Boolean(mockHost), model: 'gemini-3.5-flash-lite' });
       void send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: office ? 'text/javascript' : 'application/json' }], body: Buffer.from(body).toString('base64') }).catch((error) => errors.push(error.message));
     }
   });
@@ -96,6 +115,10 @@ try {
   };
   const wait = (condition) => evaluate(`new Promise((resolve, reject) => { const end = Date.now() + 15000; function check() { if (${condition}) return resolve(true); if (Date.now() > end) return reject(new Error('Condition timed out: ' + ${JSON.stringify(condition)})); requestAnimationFrame(check); } check(); })`);
   const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const contextMode = async (mode) => {
+    await evaluate(`(() => { const control = document.querySelector('#context-mode'); control.value = ${JSON.stringify(mode)}; control.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await wait(`!document.querySelector('.context-detail').textContent.includes('Reading sheet')`);
+  };
   const capture = async (name) => {
     await evaluate('document.fonts.ready');
     const screenshot = await send('Page.captureScreenshot', { format: 'png' });
@@ -112,7 +135,7 @@ try {
   for (const width of [1440, 390]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height: width === 1440 ? 1000 : 844, deviceScaleFactor: 1, mobile: false });
     await send('Page.navigate', { url: process.env.CHECK_URL || 'http://localhost:3000' });
-    await wait('document.querySelector(".starter:not(:disabled)") && document.querySelector(".attach-label input")');
+    await wait('document.querySelector(".starter:not(:disabled)") && document.querySelector("#context-mode")');
     await mediaTheme('light');
     await click('[aria-label="Settings"]');
     await click('input[name="appearance"][value="light"]');
@@ -133,13 +156,22 @@ try {
     await hasTheme('dark');
     await click('[aria-label="Close dialog"]');
     console.log(`PASS ${width}px themes: manual toggle, persistence, Auto, live system changes, settings`);
-    await click('.attach-label input');
+    await contextMode('none');
     await submit('Create a chart');
     assert.equal(await evaluate('document.querySelectorAll(".proposal").length'), 0, 'Detached cells must not produce a chart');
     const height = await evaluate('document.querySelector(".message--assistant").getBoundingClientRect().height');
     assert.ok(height < 260, `Reply inherited panel height at ${width}px: ${height}`);
     await click('[aria-label="New conversation"]');
-    await click('.attach-label input');
+    await contextMode('sheet');
+    await click('[aria-label="F20: empty"]');
+    await submit('Add colors');
+    await wait('document.querySelector(".format-preview")');
+    await click('.proposal .primary-button');
+    await wait('document.querySelector(".proposal .primary-button").textContent === "Applied"');
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector('[aria-label="A1: Month"]')).backgroundColor`), 'rgb(33, 91, 65)');
+    assert.equal(await evaluate('document.querySelector("#range").value'), 'F20');
+    console.log(`PASS ${width}px sample: whole sheet with one unrelated cell selected, format preview, visible colors, values preserved`);
+    await click('[aria-label="New conversation"]');
     for (const type of (width === 1440 ? ['column', 'bar', 'line', 'pie'] : ['column'])) {
       await submit(`Create a ${type} chart of revenue`);
       await wait('document.querySelector(".proposal .recharts-surface") && document.querySelector(".proposal .primary-button")');
@@ -180,6 +212,34 @@ try {
     await click('[aria-label="Switch to light theme"]');
     await hasTheme('light');
     await capture(`excel-light-proposal-${width}`);
+    for (const mode of ['sheet', 'selection', 'none']) {
+      await click('[aria-label="New conversation"]');
+      await evaluate(`window.__selectedAddress = ${JSON.stringify(mode === 'selection' ? 'C4:G14' : 'A1')}`);
+      await contextMode(mode);
+      await submit('add colors');
+      const request = requests.at(-1);
+      if (mode === 'none') {
+        assert.equal(request.selection, null, 'No cells must not upload worksheet data');
+        assert.equal(await evaluate('document.querySelectorAll(".proposal").length'), 0);
+      } else {
+        assert.equal(request.selection.address, 'C4:G14', 'Upload actual used range/selection, including offset');
+        assert.equal(request.selection.scope ?? 'selection', mode);
+        assert.deepEqual(request.selection.values, excelSample);
+        await wait('document.querySelectorAll(".format-preview").length === 3');
+        await click('.proposal .primary-button');
+        await wait('document.querySelector(".proposal .primary-button").textContent === "Applied"');
+        assert.equal(await evaluate('window.__officeRanges["C4:G4"].format.fill.color'), '#215B41');
+        assert.equal(await evaluate('window.__officeRanges["C14:G14"].format.font.bold'), true);
+        assert.deepEqual(await evaluate('window.__officeRanges["C4:G14"].values'), excelSample, 'Formatting preserves all cell values');
+        assert.equal(await evaluate('document.querySelector(".composer").getBoundingClientRect().bottom < innerHeight'), true);
+        assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+        if (mode === 'sheet') {
+          await evaluate('document.querySelector(".chat-scroll").scrollTop = 0');
+          await capture(`excel-colors-${width}`);
+        }
+      }
+    }
+    console.log(`PASS ${width}px Excel mock: full sheet without selection, attached offset selection, no cells, native format application`);
     await click('[aria-label="Settings"]');
     await click('input[name="appearance"][value="system"]');
     await hasTheme('dark');

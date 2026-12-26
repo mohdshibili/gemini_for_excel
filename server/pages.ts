@@ -1,16 +1,15 @@
-import { DEFAULT_MODEL, requestSchema } from '../shared/contracts';
+import { DEFAULT_MODEL, MAX_REQUEST_BYTES, requestSchema } from '../shared/contracts';
 import { ApiError, generateAnswer } from './gemini';
 
 export interface PagesEnv { GEMINI_MODEL?: string }
 
-const MAX_BODY_BYTES = 512 * 1024;
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(body, {
   status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers },
 });
 
 async function readJson(request: Request): Promise<unknown> {
-  if (Number(request.headers.get('content-length')) > MAX_BODY_BYTES) {
-    throw new ApiError(413, 'Selection is too large. Select fewer cells.');
+  if (Number(request.headers.get('content-length')) > MAX_REQUEST_BYTES) {
+    throw new ApiError(413, 'The sheet data and chat exceed 2 MB. Choose Selection to share fewer cells, or start a new conversation.');
   }
   const reader = request.body?.getReader();
   if (!reader) throw new ApiError(400, 'Invalid JSON request.');
@@ -21,9 +20,9 @@ async function readJson(request: Request): Promise<unknown> {
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
-      if (length > MAX_BODY_BYTES) {
+      if (length > MAX_REQUEST_BYTES) {
         await reader.cancel();
-        throw new ApiError(413, 'Selection is too large. Select fewer cells.');
+        throw new ApiError(413, 'The sheet data and chat exceed 2 MB. Choose Selection to share fewer cells, or start a new conversation.');
       }
       chunks.push(value);
     }
@@ -55,7 +54,7 @@ export async function handlePagesApi(request: Request, env: PagesEnv = {}, gener
   if (apiKey.length > 256 || /[\r\n]/.test(apiKey)) return json({ error: 'Invalid API key.' }, 400);
   try {
     const parsed = requestSchema.safeParse(await readJson(request));
-    if (!parsed.success) return json({ error: 'Check your prompt and select one rectangular range of up to 2,000 cells.' }, 400);
+    if (!parsed.success) return json({ error: 'Check your prompt and context: Whole sheet supports 20,000 cells; Selection supports 2,000.' }, 400);
     return json(await generate(parsed.data, apiKey, parsed.data.model || env.GEMINI_MODEL || DEFAULT_MODEL, request.signal));
   } catch (error) {
     return json({ error: error instanceof ApiError ? error.message : 'Something went wrong. Please try again.' }, error instanceof ApiError ? error.status : 500);

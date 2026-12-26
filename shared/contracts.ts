@@ -1,6 +1,9 @@
 import { z } from 'zod';
 
 export const MAX_CELLS = 2000;
+export const MAX_SHEET_CELLS = 20000;
+export const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
+export type ContextMode = 'sheet' | 'selection' | 'none';
 export const DEFAULT_MODEL = 'gemini-helium';
 export const cellSchema = z.union([z.string().max(32767), z.number().finite(), z.boolean()]);
 export type Cell = z.infer<typeof cellSchema>;
@@ -29,17 +32,25 @@ export function columnName(index: number): string {
 export const rangeSchema = z.string().max(30).refine((s) => {
   try { const r = parseRange(s); return r.rows * r.cols <= MAX_CELLS; } catch { return false; }
 }, 'Select one rectangular range of at most 2,000 cells.');
+const sheetRangeSchema = z.string().max(30).refine((s) => {
+  try { const r = parseRange(s); return r.rows * r.cols <= MAX_SHEET_CELLS; } catch { return false; }
+}, 'The sheet context can contain up to 20,000 cells. Use Selection for a larger sheet.');
 
 const matrixSchema = z.array(z.array(cellSchema).min(1).max(MAX_CELLS)).min(1).max(MAX_CELLS);
+const contextMatrixSchema = z.array(z.array(cellSchema).max(MAX_SHEET_CELLS)).min(1).max(MAX_SHEET_CELLS);
 export const selectionSchema = z.object({
+  scope: z.enum(['selection', 'sheet']).optional(),
   sheetId: z.string().min(1).max(200),
   sheetName: z.string().min(1).max(100),
-  address: rangeSchema,
-  values: matrixSchema,
-  formulas: matrixSchema,
+  address: sheetRangeSchema,
+  values: contextMatrixSchema,
+  formulas: contextMatrixSchema,
 }).superRefine((s, ctx) => {
   let r: ReturnType<typeof parseRange>;
   try { r = parseRange(s.address); } catch { return; }
+  if (s.scope !== 'sheet' && r.rows * r.cols > MAX_CELLS) {
+    ctx.addIssue({ code: 'custom', path: ['address'], message: 'Selection mode supports up to 2,000 cells. Choose Whole sheet for more data.' });
+  }
   for (const key of ['values', 'formulas'] as const) {
     if (s[key].length !== r.rows || s[key].some((row) => row.length !== r.cols)) {
       ctx.addIssue({ code: 'custom', path: [key], message: 'Selection dimensions do not match its address.' });
@@ -73,7 +84,23 @@ export const chartActionSchema = z.object({
   series: z.array(z.object({ name: z.string().min(1).max(80), range: rangeSchema })).min(1).max(6),
 });
 export type ChartAction = z.infer<typeof chartActionSchema>;
-export const actionSchema = z.union([cellActionSchema, chartActionSchema]);
+const colorSchema = z.string().regex(/^#[0-9a-f]{6}$/i);
+export const cellFormatSchema = z.object({
+  fillColor: colorSchema.optional(),
+  fontColor: colorSchema.optional(),
+  bold: z.boolean().optional(),
+  italic: z.boolean().optional(),
+  fontSize: z.number().min(8).max(72).optional(),
+  numberFormat: z.string().min(1).max(100).optional(),
+  horizontalAlignment: z.enum(['left', 'center', 'right']).optional(),
+  wrapText: z.boolean().optional(),
+  autofitColumns: z.boolean().optional(),
+}).refine((format) => Object.values(format).some((value) => value !== undefined), 'Specify at least one formatting property.');
+export type CellFormat = z.infer<typeof cellFormatSchema>;
+export const formatActionSchema = z.object({
+  kind: z.literal('format'), label: z.string().min(1).max(160), range: sheetRangeSchema, format: cellFormatSchema,
+});
+export const actionSchema = z.union([cellActionSchema, chartActionSchema, formatActionSchema]);
 export type Action = z.infer<typeof actionSchema>;
 export const answerSchema = z.object({ message: z.string().min(1).max(16000), actions: z.array(actionSchema).max(8) });
 export type Answer = z.infer<typeof answerSchema>;
@@ -86,7 +113,7 @@ export const requestSchema = z.object({
 });
 export type ChatRequest = z.infer<typeof requestSchema>;
 
-function contains(outer: ReturnType<typeof parseRange>, inner: ReturnType<typeof parseRange>) {
+export function contains(outer: ReturnType<typeof parseRange>, inner: ReturnType<typeof parseRange>) {
   return inner.startRow >= outer.startRow && inner.endRow <= outer.endRow && inner.startCol >= outer.startCol && inner.endCol <= outer.endCol;
 }
 
@@ -95,7 +122,7 @@ export function chartData(action: ChartAction, selection: Selection) {
   const source = parseRange(action.range);
   const selected = parseRange(selection.address);
   const categories = parseRange(action.categories);
-  if (!contains(selected, source)) throw new Error('Chart data must be inside the attached selection.');
+  if (!contains(selected, source)) throw new Error('Chart data must be inside the attached sheet data or selection.');
   if (!contains(source, categories) || categories.cols !== 1 || categories.rows > 200) {
     throw new Error('Chart categories must be one column of up to 200 cells inside the chart source.');
   }
@@ -121,15 +148,17 @@ export function chartData(action: ChartAction, selection: Selection) {
 
 export function validateAnswer(input: unknown, selection: Selection | null): Answer {
   const answer = answerSchema.parse(input);
-  if (answer.actions.length && !selection) throw new Error('Gemini proposed changes without an attached selection.');
+  if (answer.actions.length && !selection) throw new Error('Gemini proposed changes without an attached selection or sheet. Choose Whole sheet or Selection and try again.');
   const occupied = new Set<string>();
   for (const action of answer.actions) {
     const r = parseRange(action.range);
     const s = parseRange(selection!.address);
-    if (!contains(s, r)) {
-      throw new Error('Gemini proposed changes outside the attached range. Select the intended cells and try again.');
+    if (selection!.scope !== 'sheet' && !contains(s, r)) {
+      throw new Error('Gemini proposed changes outside the attached range. Choose Whole sheet or select the intended cells and try again.');
     }
     if (action.kind === 'chart') { chartData(action, selection!); continue; }
+    // Formatting can overlap other formatting or data edits; it never changes cell contents.
+    if (action.kind === 'format') continue;
     for (let row = r.startRow; row <= r.endRow; row++) for (let col = r.startCol; col <= r.endCol; col++) {
       const key = `${row}:${col}`;
       if (occupied.has(key)) throw new Error('Gemini proposed overlapping changes. Please try again.');
@@ -164,14 +193,14 @@ export const responseJsonSchema = {
     message: { type: 'string', description: 'A concise plain-text explanation, with no markdown tables.' },
     actions: { type: 'array', maxItems: 8, items: { anyOf: [{
       type: 'object', properties: {
-        label: { type: 'string' }, range: { type: 'string', description: 'Local A1 range, inside the selected range.' },
+        label: { type: 'string' }, range: { type: 'string', description: 'Local A1 range on the attached sheet, at most 2,000 cells. In selection mode stay inside the attached range.' },
         kind: { type: 'string', enum: ['values', 'formulas'] },
         cells: { type: 'array', items: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }] } } },
       }, required: ['label', 'range', 'kind', 'cells'], additionalProperties: false,
     }, {
       type: 'object', properties: {
         label: { type: 'string' }, kind: { type: 'string', enum: ['chart'] },
-        range: { type: 'string', description: 'Rectangular source range inside the attached selection.' },
+        range: { type: 'string', description: 'Rectangular source range inside the attached data, at most 2,000 cells.' },
         chartType: { type: 'string', enum: ['column', 'bar', 'line', 'pie'] },
         title: { type: 'string' },
         categories: { type: 'string', description: 'Single-column category range, excluding the header, e.g. A2:A9. At most 200 rows.' },
@@ -180,6 +209,19 @@ export const responseJsonSchema = {
           required: ['name', 'range'], additionalProperties: false,
         } },
       }, required: ['label', 'kind', 'range', 'chartType', 'title', 'categories', 'series'], additionalProperties: false,
+    }, {
+      type: 'object', properties: {
+        label: { type: 'string' }, kind: { type: 'string', enum: ['format'] },
+        range: { type: 'string', description: 'Local A1 range to format, up to 20,000 cells; stay inside the attached range in selection mode.' },
+        format: { type: 'object', properties: {
+          fillColor: { type: 'string', description: 'Background color, six-digit hex such as #E8F3EC.' },
+          fontColor: { type: 'string', description: 'Text color, six-digit hex such as #173F2D.' },
+          bold: { type: 'boolean' }, italic: { type: 'boolean' }, fontSize: { type: 'number', minimum: 8, maximum: 72 },
+          numberFormat: { type: 'string', description: 'Excel format code, e.g. #,##0.00 or 0.0%.' },
+          horizontalAlignment: { type: 'string', enum: ['left', 'center', 'right'] },
+          wrapText: { type: 'boolean' }, autofitColumns: { type: 'boolean' },
+        }, additionalProperties: false },
+      }, required: ['label', 'kind', 'range', 'format'], additionalProperties: false,
     }] } },
   }, required: ['message', 'actions'], additionalProperties: false,
 };

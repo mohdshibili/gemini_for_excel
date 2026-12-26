@@ -15,7 +15,7 @@ You need desktop Excel, an internet connection, and **Node.js 22.12 or newer** f
 3. Double-click **2-Start-Windows.cmd**. Leave its window open while using the add-in.
 4. Double-click **3-Add-to-Excel-Windows.cmd**. This uses Microsoft's development sideloading tool to register and open the add-in in desktop Excel.
 5. In Excel, choose **Home → Gemini**. Open **Settings**, enter your Gemini API key, and save.
-6. Select cells, keep **Include selected cells** checked, and enter a request.
+6. Leave **Whole sheet** selected to ask about the active sheet without highlighting cells. Choose **Selection** for a specific range, or **No cells** for general questions. Try “add colors,” review the preview, then choose **Apply changes**.
 
 After the first setup, run **2-Start-Windows.cmd** whenever you want to use the add-in. This local version needs the server running on your computer. If the port is in use, close the other instance first. Keep the folder in place after installation.
 
@@ -41,7 +41,7 @@ For the easiest friend experience, the owner hosts the app once on a **public HT
 
 1. Deploy this Node.js app to a hosting service that runs a web server. Build with `npm ci && npm run build`; start with `npm start`.
 2. Set `HOST=0.0.0.0` and use the host's `PORT`. When the hosting service provides HTTPS at its edge, keep the app's `HTTPS=false`.
-3. Leave `GEMINI_API_KEY` unset for a bring-your-own-key setup. Each friend enters a key in Settings. This app's hosted server handles the selected cells and API request for them.
+3. Leave `GEMINI_API_KEY` unset for a bring-your-own-key setup. Each friend enters a key in Settings. This app's hosted server handles their chosen sheet context and API request.
 4. From the project on Windows, run:
 
    ```powershell

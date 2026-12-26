@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { handlePagesApi } from '../server/pages';
 import { ApiError, generateAnswer } from '../server/gemini';
 import { onRequest as manifest } from '../functions/manifest.xml';
+import { MAX_REQUEST_BYTES } from '../shared/contracts';
 
 const input = { prompt: 'Explain SUM', selection: null, history: [] };
 const answer = { message: 'SUM adds numbers.', actions: [] };
@@ -48,9 +49,9 @@ describe('Cloudflare Pages API', () => {
   });
   it('limits actual body bytes even without Content-Length or with multibyte text', async () => {
     const generate = vi.fn<typeof generateAnswer>();
-    const response = await handlePagesApi(chat(JSON.stringify({ ...input, prompt: '💡'.repeat(150000) })), {}, generate);
+    const response = await handlePagesApi(chat(JSON.stringify({ ...input, prompt: '💡'.repeat(MAX_REQUEST_BYTES / 4 + 1) })), {}, generate);
     expect(response.status).toBe(413);
-    expect((await handlePagesApi(chat(undefined, { 'Content-Length': '524289' }), {}, generate)).status).toBe(413);
+    expect((await handlePagesApi(chat(undefined, { 'Content-Length': String(MAX_REQUEST_BYTES + 1) }), {}, generate)).status).toBe(413);
     expect(generate).not.toHaveBeenCalled();
   });
   it('keeps methods and unknown API paths from falling through to HTML', async () => {

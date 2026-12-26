@@ -5,14 +5,16 @@ Checked on December 26, 2026.
 ## Functional checks
 
 - **Build:** `npm run build` passed TypeScript checking and production bundling.
-- **Tests:** `npm test` passed **51 tests across 6 files**. Coverage includes Excel range limits, rectangular matrices, outside-selection and overlapping proposals, formula/literal separation, stale-data rejection, pinned worksheet IDs, sheet renaming, sample calculations, HTTP validation, secret handling, and mocked Gemini responses and failures. Chart tests cover offset and nonadjacent source ranges, selection confinement, aligned numeric series, pie constraints, source-edit conflicts, sample creation without cell writes, all four native chart types, linked Excel series, stale chart rejection, and ExcelApi 1.7 feature detection. Pages tests cover caller-only keys, ignored shared secrets, model forwarding, abort signals, byte-limited streamed bodies, JSON/method/origin validation, error handling, dynamic manifests for Pages/custom domains, and HEAD responses.
+- **Tests:** `npm test` passed **61 tests across 7 files**. Coverage includes Excel range limits, rectangular matrices, outside-selection and overlapping proposals, formula/literal separation, stale-data rejection, pinned worksheet IDs, sheet renaming, sample calculations, HTTP validation, secret handling, and mocked Gemini responses and failures. Chart tests cover offset and nonadjacent source ranges, selection confinement, aligned numeric series, pie constraints, source-edit conflicts, sample creation without cell writes, all four native chart types, linked Excel series, stale chart rejection, and ExcelApi 1.7 feature detection. Pages tests cover caller-only keys, ignored shared secrets, model forwarding, abort signals, byte-limited streamed bodies, JSON/method/origin validation, error handling, dynamic manifests for Pages/custom domains, and HEAD responses.
+- **Whole-sheet and formatting regression:** tests cover offset used ranges independent of selection, empty sheets, the 20,000-cell cap (including Excel's negative overflow sentinel), no silent truncation, selection confinement, new destinations, unseen blank-result formulas, stale whole-sheet proposals, native colors/fonts/alignment/number formatting, preserving values/formulas, and supplying fresh context after a misleading prior assistant reply. Request byte limits are now 2 MB. The Pages handler preserves context scope and formatting actions.
 - **Browser workflow:** `node scripts/check-chart-ui.mjs` passed isolated, key-free Chrome checks at 1440px (column, bar, line, pie) and 390px (column). Checks include previews, creation, exact source references, duplicate-apply prevention, missing-attachment behavior, task-pane overflow, and no uncaught browser exceptions. The plain assistant reply measures **147px** at both widths. Chart screenshots were visually reviewed.
 - **Theme and task-pane checks:** the same script verifies manual light/dark switching, persistence after reload, Auto mode, live OS preference changes, themed settings, and operation when browser storage is blocked. Mocked Excel checks at **600px, 390px, and 320px** cover dark Office on a light OS, older Office color-based detection, unsupported-host fallback, column-letter headers, no page overflow, and a visible composer. These are browser/Office-mock checks, not a native Excel session. Both themes, narrow panes, settings, charts, and table previews were visually reviewed.
+- **Context controls and formatting UI:** Chrome checks now exercise Whole sheet with an unrelated single cell selected, Selection with the screenshot's C4:G14 range, and No cells sending `selection: null`. The real React UI and Excel adapter produce and apply mocked header/body/total formats without altering values. Sample-workbook colors are visibly checked. Formatting screenshots at 390px and 320px were visually reviewed; context controls and the composer fit without page overflow.
 - **Manifest:** `npm run validate:manifest` passed Microsoft's schema and acceptance validation.
 - **Runtime dependencies:** `npm audit --omit=dev` reported **0 vulnerabilities**. Office sideloading development dependencies still have 9 upstream audit findings after updating the direct tooling and running `npm audit fix`.
 - **Live preview:** available at `http://localhost:3000` while `npm run dev` runs.
 - **UI refresh deployed:** commit `277f41c` passed the Cloudflare Pages deployment check. The public site served the new `index-BTpGmQ-8.js` and `index-D8uVkYRA.css` assets, including the theme preference and dark styles, at `https://gemini-for-excel.pages.dev/?v=277f41c`.
-- **Not exercised by these checks:** a real Gemini chart request or a real Excel host. Office behavior is covered by adapter mocks, not an Excel integration session. Browser checks force local sample mode and do not use the user's API key.
+- **Not exercised by these checks:** a live Gemini formatting/chart response or a real Excel host. No local Gemini API key was configured for a live formatting check. Office behavior is covered by adapter mocks, not an Excel integration session. Browser checks intercept the API boundary and do not use the user's API key.
 
 ## Cloudflare Pages checks
 
@@ -39,6 +41,8 @@ Local screenshots:
 - `.taste-skill/excel-dark-welcome-320.png`
 - `.taste-skill/excel-dark-proposal-390.png`
 - `.taste-skill/excel-light-proposal-390.png`
+- `.taste-skill/excel-colors-390.png`
+- `.taste-skill/excel-colors-320.png`
 
 ### Generic design gate
 

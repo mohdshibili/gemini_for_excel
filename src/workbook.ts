@@ -1,8 +1,9 @@
-import { type Action, type Cell, type ChartAction, type Matrix, type Selection, MAX_CELLS, columnName, literalCell, parseRange, sameSnapshot, selectionSchema, validateAnswer } from '../shared/contracts';
+import { type Action, type Cell, type CellFormat, type ChartAction, type Matrix, type Selection, MAX_CELLS, MAX_SHEET_CELLS, columnName, contains, literalCell, parseRange, sameSnapshot, selectionSchema, validateAnswer } from '../shared/contracts';
 
 export interface Workbook {
   mode: 'excel' | 'demo';
   readSelection(): Promise<Selection>;
+  readSheet(): Promise<Selection>;
   apply(actions: Action[], snapshot: Selection): Promise<void>;
   subscribe(callback: () => void): () => void;
 }
@@ -25,6 +26,7 @@ export class DemoWorkbook implements Workbook {
   formulas: Matrix = structuredClone(sampleData);
   address = 'A1:F9';
   charts: { id: string; action: ChartAction; snapshot: Selection }[] = [];
+  formats = new Map<string, CellFormat>();
   listeners = new Set<() => void>();
   private changed() { for (const callback of this.listeners) callback(); }
   subscribe(callback: () => void) { this.listeners.add(callback); return () => { this.listeners.delete(callback); }; }
@@ -34,26 +36,43 @@ export class DemoWorkbook implements Workbook {
     this.address = `${columnName(r.startCol)}${r.startRow + 1}${r.rows * r.cols === 1 ? '' : `:${columnName(r.endCol)}${r.endRow + 1}`}`;
     this.changed();
   }
-  reset() { this.data = structuredClone(sampleData); this.formulas = structuredClone(sampleData); this.charts = []; this.address = 'A1:F9'; this.changed(); }
-  async readSelection(): Promise<Selection> {
-    const r = parseRange(this.address);
+  reset() { this.data = structuredClone(sampleData); this.formulas = structuredClone(sampleData); this.charts = []; this.formats.clear(); this.address = 'A1:F9'; this.changed(); }
+  private snapshot(address: string): Selection {
+    const r = parseRange(address);
     const slice = (matrix: Matrix) => Array.from({ length: r.rows }, (_, row) => Array.from({ length: r.cols }, (_, col) => matrix[row + r.startRow]?.[col + r.startCol] ?? ''));
-    return { sheetId: 'sample-sales', sheetName: 'Sales', address: this.address, values: slice(this.data), formulas: slice(this.formulas) };
+    return { sheetId: 'sample-sales', sheetName: 'Sales', address, values: slice(this.data), formulas: slice(this.formulas) };
+  }
+  async readSelection(): Promise<Selection> { return this.snapshot(this.address); }
+  async readSheet(): Promise<Selection> {
+    let top = Infinity, left = Infinity, bottom = 0, right = 0;
+    for (const matrix of [this.data, this.formulas]) matrix.forEach((row, ri) => row.forEach((value, ci) => {
+      if (value !== '') { top = Math.min(top, ri); left = Math.min(left, ci); bottom = Math.max(bottom, ri); right = Math.max(right, ci); }
+    }));
+    const address = top === Infinity ? 'A1' : `${columnName(left)}${top + 1}:${columnName(right)}${bottom + 1}`;
+    return selectionSchema.parse({ ...this.snapshot(address), scope: 'sheet' });
   }
   async apply(actions: Action[], snapshot: Selection) {
     validateAnswer({ message: 'Apply', actions }, snapshot);
     // Compare pinned cells, not the user's current selection.
-    const currentAddress = this.address;
-    this.address = snapshot.address;
-    const current = await this.readSelection();
-    this.address = currentAddress;
+    const current = snapshot.scope === 'sheet' ? await this.readSheet() : this.snapshot(snapshot.address);
     if (!sameSnapshot(snapshot, current)) throw new Error('These cells have changed since the proposal. Ask again to use the latest data.');
+    for (const action of actions) {
+      const range = parseRange(action.range);
+      if (range.endRow >= 20 || range.endCol >= 6) throw new Error('The browser sample supports A1:F20. Open the add-in in Excel for a full-size worksheet.');
+    }
     for (const action of actions) {
       if (action.kind === 'chart') {
         this.charts.push({ id: crypto.randomUUID(), action: structuredClone(action), snapshot: structuredClone(snapshot) });
         continue;
       }
       const r = parseRange(action.range);
+      if (action.kind === 'format') {
+        for (let row = r.startRow; row <= r.endRow; row++) for (let col = r.startCol; col <= r.endCol; col++) {
+          const key = `${row}:${col}`;
+          this.formats.set(key, { ...this.formats.get(key), ...action.format });
+        }
+        continue;
+      }
       action.cells.forEach((row, ri) => row.forEach((value, ci) => {
         const rowIndex = r.startRow + ri;
         const colIndex = r.startCol + ci;
@@ -68,16 +87,54 @@ export class DemoWorkbook implements Workbook {
   }
 }
 
-function snapshotFromRange(range: Excel.Range, sheet: Excel.Worksheet): Selection {
+function snapshotFromRange(range: Excel.Range, sheet: Excel.Worksheet, scope?: 'sheet'): Selection {
   return selectionSchema.parse({
+    ...(scope ? { scope } : {}),
     sheetId: sheet.id, sheetName: sheet.name,
     address: range.address.slice(range.address.lastIndexOf('!') + 1),
     values: range.values, formulas: range.formulas,
   });
 }
 
+async function sheetSnapshot(context: Excel.RequestContext, sheet: Excel.Worksheet): Promise<Selection> {
+  // valuesOnly avoids a single formatted far-away cell making the context enormous.
+  const used = sheet.getUsedRangeOrNullObject(true);
+  used.load('address,cellCount');
+  sheet.load('id,name');
+  await context.sync();
+  if (!used.isNullObject && (used.cellCount > MAX_SHEET_CELLS || used.cellCount < 1)) {
+    throw new Error(`This sheet’s used range is too large. Whole sheet supports 20,000 cells. Choose Selection and select up to 2,000 cells.`);
+  }
+  const range = used.isNullObject ? sheet.getRange('A1') : used;
+  range.load('address,values,formulas');
+  await context.sync();
+  return { ...snapshotFromRange(range, sheet, 'sheet'), scope: 'sheet' };
+}
+
+function applyFormat(target: Excel.Range, format: CellFormat, address: string) {
+  if (format.fillColor !== undefined) target.format.fill.color = format.fillColor;
+  if (format.fontColor !== undefined) target.format.font.color = format.fontColor;
+  if (format.bold !== undefined) target.format.font.bold = format.bold;
+  if (format.italic !== undefined) target.format.font.italic = format.italic;
+  if (format.fontSize !== undefined) target.format.font.size = format.fontSize;
+  if (format.wrapText !== undefined) target.format.wrapText = format.wrapText;
+  if (format.horizontalAlignment !== undefined) {
+    const alignment = { left: Excel.HorizontalAlignment.left, center: Excel.HorizontalAlignment.center, right: Excel.HorizontalAlignment.right };
+    target.format.horizontalAlignment = alignment[format.horizontalAlignment];
+  }
+  if (format.numberFormat !== undefined) {
+    const range = parseRange(address);
+    target.numberFormat = Array.from({ length: range.rows }, () => Array<string>(range.cols).fill(format.numberFormat!));
+  }
+  if (format.autofitColumns) target.format.autofitColumns();
+}
+
 export class ExcelWorkbook implements Workbook {
   mode = 'excel' as const;
+  async readSheet(): Promise<Selection> {
+    if (!Office.context.requirements.isSetSupported('ExcelApi', '1.4')) throw new Error('Whole sheet requires ExcelApi 1.4. Update Excel or choose Selection.');
+    return Excel.run((context) => sheetSnapshot(context, context.workbook.worksheets.getActiveWorksheet()));
+  }
   async readSelection(): Promise<Selection> {
     return Excel.run(async (context) => {
       const range = context.workbook.getSelectedRange();
@@ -103,11 +160,33 @@ export class ExcelWorkbook implements Workbook {
     }
     await Excel.run(async (context) => {
       const sheet = context.workbook.worksheets.getItem(snapshot.sheetId);
-      const original = sheet.getRange(snapshot.address);
-      sheet.load('id,name');
-      original.load('address,values,formulas');
-      await context.sync();
-      if (!sameSnapshot(snapshot, snapshotFromRange(original, sheet))) throw new Error('These cells have changed since the proposal. Ask again to use the latest data.');
+      let current: Selection;
+      if (snapshot.scope === 'sheet') current = await sheetSnapshot(context, sheet);
+      else {
+        const original = sheet.getRange(snapshot.address);
+        sheet.load('id,name');
+        original.load('address,values,formulas');
+        await context.sync();
+        current = snapshotFromRange(original, sheet);
+      }
+      if (!sameSnapshot(snapshot, current)) throw new Error('These cells have changed since the proposal. Ask again to use the latest data.');
+      // A sheet-scoped proposal may create data in previously empty cells. Check those
+      // targets too, including formulas returning an empty string, before queuing writes.
+      const attached = parseRange(snapshot.address);
+      const outside = actions.filter((action) => (action.kind === 'values' || action.kind === 'formulas') && !contains(attached, parseRange(action.range))).map((action) => {
+        const target = sheet.getRange(action.range);
+        target.load('values,formulas');
+        return { target, bounds: parseRange(action.range) };
+      });
+      if (outside.length) {
+        await context.sync();
+        for (const { target, bounds } of outside) for (let row = 0; row < bounds.rows; row++) for (let col = 0; col < bounds.cols; col++) {
+          const cell = { startRow: bounds.startRow + row, endRow: bounds.startRow + row, startCol: bounds.startCol + col, endCol: bounds.startCol + col, rows: 1, cols: 1 };
+          if (!contains(attached, cell) && (target.values[row][col] !== '' || target.formulas[row][col] !== '')) {
+            throw new Error('A destination outside the attached data is no longer empty. Ask again to use the latest sheet.');
+          }
+        }
+      }
       let chartIndex = 0;
       for (const action of actions) {
         if (action.kind === 'chart') {
@@ -129,7 +208,8 @@ export class ExcelWorkbook implements Workbook {
           continue;
         }
         const target = sheet.getRange(action.range);
-        if (action.kind === 'formulas') target.formulas = action.cells;
+        if (action.kind === 'format') applyFormat(target, action.format, action.range);
+        else if (action.kind === 'formulas') target.formulas = action.cells;
         else target.values = action.cells.map((row) => row.map(literalCell));
       }
       try { await context.sync(); }

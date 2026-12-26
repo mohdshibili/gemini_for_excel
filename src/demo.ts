@@ -1,8 +1,15 @@
 import { type Action, type Answer, type Selection, columnName, parseRange } from '../shared/contracts';
 
 export function demoAnswer(prompt: string, selection: Selection | null): Answer {
-  if (!selection) return { message: 'Attach a selection to try the sample workbook. With your own API key, you can also ask general Excel questions without sharing any cells.', actions: [] };
+  if (!selection) return { message: 'Choose Whole sheet or Selection to try the sample workbook. With your own API key, you can also ask general Excel questions in No cells mode.', actions: [] };
   const range = parseRange(selection.address);
+  if (/colou?r|format|style|bold/i.test(prompt)) {
+    const header = `${columnName(range.startCol)}${range.startRow + 1}:${columnName(range.endCol)}${range.startRow + 1}`;
+    return { message: 'Here is a soft green fill with a dark, contrasting header. Review the styles below, then apply them. All cell values and formulas are preserved.', actions: [
+      { kind: 'format', label: 'Soft green body', range: selection.address, format: { fillColor: '#E8F3EC', fontColor: '#173F2D' } },
+      { kind: 'format', label: 'Contrasting header', range: header, format: { fillColor: '#215B41', fontColor: '#FFFFFF', bold: true } },
+    ] };
+  }
   if (/chart|graph|plot/i.test(prompt)) {
     const rows = selection.values.slice(1);
     const numericColumns = selection.values[0].map((_, col) => col).filter((col) => rows.length && rows.every((row) => typeof row[col] === 'number'));

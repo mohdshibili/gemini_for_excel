@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowDownToLine, ArrowRight, ArrowUp, Asterisk, ChartColumn, Check, CheckCheck, ChevronDown, CircleHelp, Copy, ExternalLink, FileSpreadsheet, Grid2X2, KeyRound, LoaderCircle, MessageSquarePlus, Monitor, Moon, PanelRightClose, RotateCcw, Settings2, ShieldCheck, Sigma, Sparkles, Square, Sun, Table2, WandSparkles, X } from 'lucide-react';
-import { type Answer, type Selection, DEFAULT_MODEL, columnName, literalCell, parseRange, validateAnswer } from '../shared/contracts';
+import { type Answer, type CellFormat, type ContextMode, type Selection, DEFAULT_MODEL, MAX_REQUEST_BYTES, columnName, literalCell, parseRange, validateAnswer } from '../shared/contracts';
 import { connectWorkbook, DemoWorkbook, type Workbook } from './workbook';
 import { demoAnswer } from './demo';
 import { useTheme, type ThemePreference } from './theme';
@@ -9,8 +9,8 @@ type Message = { id: string; role: 'user' | 'assistant'; text: string; answer?: 
 const ChartPreview = lazy(() => import('./ChartPreview'));
 const starters = [
   { icon: Sigma, title: 'Write a formula', detail: 'Describe it. Get the formula.', prompt: 'Calculate revenue in column F using units in D and unit price in E.' },
-  { icon: ChartColumn, title: 'Create a chart', detail: 'Give your selected data a visual.', prompt: 'Create a column chart of revenue using the month labels. Keep each selected data row as a separate observation.' },
-  { icon: WandSparkles, title: 'Clean things up', detail: 'Turn messy cells into useful data.', prompt: 'Trim extra whitespace in the selected text cells. Preserve numeric values and formulas.' },
+  { icon: ChartColumn, title: 'Create a chart', detail: 'Turn your data into a visual.', prompt: 'Create a column chart of revenue using the month labels. Keep each data row as a separate observation.' },
+  { icon: WandSparkles, title: 'Add colors', detail: 'Make headers and totals stand out.', prompt: 'Add tasteful colors to this data with a contrasting header and a distinct total row if present. Preserve all values and formulas.' },
 ];
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 
@@ -21,7 +21,7 @@ export function App() {
   const [selectionError, setSelectionError] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [prompt, setPrompt] = useState('');
-  const [attached, setAttached] = useState(true);
+  const [contextMode, setContextMode] = useState<ContextMode>('sheet');
   const [busy, setBusy] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState('');
@@ -35,6 +35,7 @@ export function App() {
   const [revision, setRevision] = useState(0);
   const controller = useRef<AbortController | null>(null);
   const requestBusy = useRef(false);
+  const contextReadId = useRef(0);
   const bottom = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const hasKey = Boolean(key || serverKey);
@@ -55,10 +56,21 @@ export function App() {
 
   const refreshSelection = useCallback(async () => {
     if (!workbook) return;
-    try { setSelection(await workbook.readSelection()); setSelectionError(''); setRevision((r) => r + 1); }
-    catch (e) { setSelection(null); setSelectionError(errorText(e)); }
-  }, [workbook]);
-  useEffect(() => { void refreshSelection(); return workbook?.subscribe(() => { void refreshSelection(); }); }, [workbook, refreshSelection]);
+    const readId = ++contextReadId.current;
+    setRevision((r) => r + 1);
+    if (contextMode === 'none') { setSelection(null); setSelectionError(''); return; }
+    try {
+      const data = await (contextMode === 'sheet' ? workbook.readSheet() : workbook.readSelection());
+      if (readId === contextReadId.current) { setSelection(data); setSelectionError(''); }
+    } catch (e) { if (readId === contextReadId.current) { setSelection(null); setSelectionError(errorText(e)); } }
+  }, [workbook, contextMode]);
+  useEffect(() => {
+    setSelection(null); setSelectionError('');
+    void refreshSelection();
+    let timer: ReturnType<typeof setTimeout>;
+    const unsubscribe = workbook?.subscribe(() => { clearTimeout(timer); timer = setTimeout(() => { void refreshSelection(); }, 150); });
+    return () => { ++contextReadId.current; clearTimeout(timer); unsubscribe?.(); };
+  }, [workbook, refreshSelection]);
   useEffect(() => { bottom.current?.scrollIntoView({ behavior: 'instant', block: 'end' }); }, [messages, busy]);
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(''), 3500); return () => clearTimeout(timer); }, [notice]);
 
@@ -73,17 +85,23 @@ export function App() {
     const abort = new AbortController();
     controller.current = abort;
     try {
-      if (attached) { snapshot = await workbook.readSelection(); setSelection(snapshot); }
+      if (contextMode !== 'none') {
+        snapshot = await (contextMode === 'sheet' ? workbook.readSheet() : workbook.readSelection());
+        ++contextReadId.current;
+        setSelection(snapshot); setSelectionError('');
+      }
       const userMessage: Message = { id: crypto.randomUUID(), role: 'user', text, snapshot };
       setMessages((current) => [...current, userMessage]);
       setPrompt('');
       let answer: Answer;
       if (sample) answer = validateAnswer(demoAnswer(text, snapshot), snapshot);
       else {
+        const payload = JSON.stringify({ prompt: text, model, selection: snapshot, history: messages.slice(-12).map((m) => ({ role: m.role, text: m.text + (m.applied ? '\n[Changes were applied by the user.]' : '') })) });
+        if (new TextEncoder().encode(payload).byteLength > MAX_REQUEST_BYTES) throw new Error('The sheet data and chat exceed 2 MB. Choose Selection to share fewer cells, or start a new conversation.');
         const response = await fetch('/api/chat', {
           method: 'POST', signal: abort.signal,
           headers: { 'Content-Type': 'application/json', ...(key ? { 'x-gemini-key': key } : {}) },
-          body: JSON.stringify({ prompt: text, model, selection: snapshot, history: messages.slice(-12).map((m) => ({ role: m.role, text: m.text + (m.applied ? '\n[Changes were applied by the user.]' : '') })) }),
+          body: payload,
         });
         const body = await response.json();
         if (!response.ok) throw new Error(body.error || 'The request failed. Please try again.');
@@ -128,25 +146,25 @@ export function App() {
           {!messages.length && <section className="welcome">
             <div className="welcome-symbol"><Asterisk size={34} strokeWidth={1.4} /></div>
             <h1>What’s next for<br />your spreadsheet?</h1>
-            <p>Write a formula, spot a pattern, or turn your selected cells into a chart.</p>
+            <p>Work with your whole sheet or a selection. Write formulas, create charts, and add colors.</p>
             <div className="starters">{starters.map((starter) => <button key={starter.title} className="starter" disabled={busy || !configReady} onClick={() => { void send(undefined, starter.prompt); }}><span className="starter-icon"><starter.icon size={19} strokeWidth={1.65} /></span><span><strong>{starter.title}</strong><small>{starter.detail}</small></span><ArrowRight size={16} className="starter-arrow" /></button>)}</div>
           </section>}
           <div className="messages" aria-live="polite" aria-relevant="additions">{messages.map((message) => <article key={message.id} className={`message message--${message.role}`}>
             {message.role === 'assistant' && <div className="message-byline"><Asterisk size={18} />Gemini {message.sample && <span>Sample response</span>}</div>}
-            {message.role === 'user' && message.snapshot && <div className="message-context"><Grid2X2 size={12} />{message.snapshot.sheetName}!{message.snapshot.address}</div>}
+            {message.role === 'user' && message.snapshot && <div className="message-context"><Grid2X2 size={12} />{message.snapshot.scope === 'sheet' ? 'Whole sheet' : 'Selection'} · {message.snapshot.sheetName}!{message.snapshot.address}</div>}
             <p className="message-text">{message.text}</p>
             {!!message.answer?.actions.length && <Proposal message={message} mode={workbook.mode} applying={applying} busy={busy} onApply={() => { void apply(message); }} onCopy={() => { void copy(JSON.stringify(message.answer?.actions, null, 2)); }} />}
             {message.role === 'assistant' && <button className="copy-message" onClick={() => { void copy(message.text); }}><Copy size={13} />Copy response</button>}
           </article>)}</div>
-          {busy && <div className="thinking" role="status"><Asterisk size={18} className="spin" /><span>{attached ? 'Working with your selection…' : 'Thinking…'}</span></div>}
+          {busy && <div className="thinking" role="status"><Asterisk size={18} className="spin" /><span>{contextMode === 'sheet' ? 'Working with your sheet…' : contextMode === 'selection' ? 'Working with your selection…' : 'Thinking…'}</span></div>}
           <div ref={bottom} />
         </div>
         <div className="composer-area">
           {(error || selectionError) && <div className="error-banner" role="alert"><span>{error || selectionError}</span><button aria-label="Dismiss error" className="icon-button" onClick={() => { setError(''); setSelectionError(''); }}><X size={16} /></button></div>}
-          <div className={`selection-row ${attached ? 'selection-attached' : ''}`}><label className="attach-label"><input type="checkbox" checked={attached} onChange={(e) => setAttached(e.target.checked)} /><Grid2X2 size={15} /><span><strong>Include selected cells</strong><small title={selection ? `${selection.sheetName}!${selection.address}` : 'No selection'}>{selection ? `${selection.sheetName}!${selection.address}` : 'No selection'}{!attached && ' · Not included'}</small></span></label><button className="icon-button small" aria-label="Refresh selection" title="Refresh selection" onClick={() => { void refreshSelection(); }}><RotateCcw size={15} /></button></div>
-          {!attached && <p className="attachment-hint">Include your selection to create charts or edit cells.</p>}
+          <div className="context-controls"><label htmlFor="context-mode">Share with Gemini</label><div className="context-picker"><select id="context-mode" value={contextMode} disabled={busy || applying} onChange={(e) => setContextMode(e.target.value as ContextMode)}><option value="sheet">Whole sheet</option><option value="selection">Selection</option><option value="none">No cells</option></select><ChevronDown size={14} /></div><button className="icon-button small" aria-label="Refresh sheet context" title="Refresh sheet context" disabled={busy || applying || contextMode === 'none'} onClick={() => { void refreshSelection(); }}><RotateCcw size={15} /></button></div>
+          <p className="context-detail" title={selection ? `${selection.sheetName}!${selection.address}` : undefined}><Grid2X2 size={13} /><span>{contextMode === 'none' ? 'General questions · no cell data attached' : selection ? `${selection.sheetName}!${selection.address} · ${selection.values.length * selection.values[0].length} cells` : selectionError ? 'Context unavailable · change mode or refresh' : 'Reading sheet data…'}</span></p>
           <form className="composer" onSubmit={send}><label className="sr-only" htmlFor="prompt">Ask Gemini about your spreadsheet</label><textarea ref={input} id="prompt" value={prompt} maxLength={8000} rows={2} placeholder="Ask Gemini to help with your sheet…" onChange={(e) => setPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} /><div className="composer-bottom"><button type="button" className="model-button" title="Change Gemini model in Settings" onClick={() => setSettings(true)}>{sample ? <Sparkles size={13} /> : <Asterisk size={14} />}<span>{sample ? 'Sample prompts' : model.replace('gemini-', 'Gemini ')}</span><ChevronDown size={12} /></button>{busy ? <button type="button" className="send-button" aria-label="Stop request" onClick={() => controller.current?.abort()}><Square size={15} fill="currentColor" /></button> : <button className="send-button" aria-label="Send message" title="Send message (Enter)" type="submit" disabled={!prompt.trim() || !configReady || applying}><ArrowUp size={20} /></button>}</div></form>
-          <p className="composer-footnote"><ShieldCheck size={12} /><span>{sample ? <>Local demo. <button onClick={() => setSettings(true)}>Connect your API key</button> for Gemini.</> : attached ? 'Selected cells and chat are sent to Google Gemini.' : 'Only your prompt and chat are sent to Google Gemini.'}</span></p>
+          <p className="composer-footnote"><ShieldCheck size={12} /><span>{sample ? <>Local demo. <button onClick={() => setSettings(true)}>Connect your API key</button> for Gemini.</> : contextMode === 'sheet' ? 'Active sheet’s used cells and chat are sent to Google Gemini.' : contextMode === 'selection' ? 'Selected cells and chat are sent to Google Gemini.' : 'Only your prompt and chat are sent to Google Gemini.'}</span></p>
         </div>
       </aside>
     </main>
@@ -160,14 +178,26 @@ export function App() {
 function Proposal({ message, mode, applying, busy, onApply, onCopy }: { message: Message; mode: Workbook['mode']; applying: boolean; busy: boolean; onApply: () => void; onCopy: () => void }) {
   const actions = message.answer!.actions;
   const charts = actions.filter((action) => action.kind === 'chart').length;
-  const cells = actions.reduce((count, action) => count + (action.kind === 'chart' ? 0 : action.cells.flat().length), 0);
+  const formats = actions.filter((action) => action.kind === 'format').length;
+  const cells = actions.reduce((count, action) => count + (action.kind === 'values' || action.kind === 'formulas' ? action.cells.flat().length : 0), 0);
   const chartOnly = charts === actions.length;
+  const formatOnly = formats === actions.length;
   return <div className={`proposal ${message.applied ? 'proposal--applied' : ''}`}>
-    <div className="proposal-heading"><span>{chartOnly ? <ChartColumn size={16} /> : <Table2 size={16} />}{chartOnly ? 'Chart preview' : 'Proposed changes'}</span><span>{[cells ? `${cells} cells` : '', charts ? `${charts} chart${charts > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</span></div>
-    {actions.map((action, i) => action.kind === 'chart' ? <Suspense key={i} fallback={<p className="chart-loading" role="status">Loading chart preview…</p>}><ChartPreview action={action} snapshot={message.snapshot!} /></Suspense> : <details key={i} open><summary><span>{action.label}</span><code>{action.range}</code></summary><div className="proposal-table-scroll"><table className="proposal-table"><caption className="sr-only">{action.label}: {action.range}</caption><thead><tr><th scope="col" aria-label="Row" />{action.cells[0].map((_, ci) => <th scope="col" key={ci}>{columnName(parseRange(action.range).startCol + ci)}</th>)}</tr></thead><tbody>{action.cells.slice(0, 30).map((row, ri) => <tr key={ri}><th scope="row">{parseRange(action.range).startRow + ri + 1}</th>{row.map((cell, ci) => <td key={ci} className={typeof cell === 'number' ? 'numeric' : action.kind === 'formulas' ? 'formula-cell' : undefined}>{String(cell)}</td>)}</tr>)}</tbody></table>{action.cells.length > 30 && <p className="truncated-note">Showing 30 of {action.cells.length} rows. Copy the proposal to review all cells.</p>}</div></details>)}
+    <div className="proposal-heading"><span>{chartOnly ? <ChartColumn size={16} /> : formatOnly ? <WandSparkles size={16} /> : <Table2 size={16} />}{chartOnly ? 'Chart preview' : formatOnly ? 'Formatting preview' : 'Proposed changes'}</span><span>{[cells ? `${cells} cells` : '', charts ? `${charts} chart${charts > 1 ? 's' : ''}` : '', formats ? `${formats} style${formats > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</span></div>
+    {actions.map((action, i) => action.kind === 'chart' ? <Suspense key={i} fallback={<p className="chart-loading" role="status">Loading chart preview…</p>}><ChartPreview action={action} snapshot={message.snapshot!} /></Suspense> : <details key={i} open><summary><span>{action.label}</span><code>{action.range}</code></summary>{action.kind === 'format' ? <FormatPreview format={action.format} /> : <div className="proposal-table-scroll"><table className="proposal-table"><caption className="sr-only">{action.label}: {action.range}</caption><thead><tr><th scope="col" aria-label="Row" />{action.cells[0].map((_, ci) => <th scope="col" key={ci}>{columnName(parseRange(action.range).startCol + ci)}</th>)}</tr></thead><tbody>{action.cells.slice(0, 30).map((row, ri) => <tr key={ri}><th scope="row">{parseRange(action.range).startRow + ri + 1}</th>{row.map((cell, ci) => <td key={ci} className={typeof cell === 'number' ? 'numeric' : action.kind === 'formulas' ? 'formula-cell' : undefined}>{String(cell)}</td>)}</tr>)}</tbody></table>{action.cells.length > 30 && <p className="truncated-note">Showing 30 of {action.cells.length} rows. Copy the proposal to review all cells.</p>}</div>}</details>)}
     <div className="proposal-actions"><button className="primary-button" disabled={message.applied || applying || busy} onClick={onApply}>{message.applied ? <CheckCheck size={16} /> : applying ? <LoaderCircle size={16} className="spin" /> : chartOnly ? <ChartColumn size={16} /> : <Check size={16} />}{message.applied ? chartOnly ? 'Chart created' : 'Applied' : chartOnly ? `Create chart${charts > 1 ? 's' : ''}` : 'Apply changes'}</button><button className="icon-button" aria-label="Copy complete proposal" title="Copy complete proposal" onClick={onCopy}><Copy size={16} /></button></div>
-    <p className="proposal-note">{message.snapshot?.sheetName} · {chartOnly ? `Adds ${charts > 1 ? 'charts' : 'a chart'} without replacing cells` : 'Replaces the cells shown above'}{mode === 'demo' ? ' in the sample workbook' : ''}.</p>
+    <p className="proposal-note">{message.snapshot?.sheetName} · {chartOnly ? `Adds ${charts > 1 ? 'charts' : 'a chart'} without replacing cells` : formatOnly ? 'Changes formatting; preserves values and formulas' : 'Applies the changes shown above'}{mode === 'demo' ? ' in the sample workbook' : ''}.</p>
   </div>;
+}
+
+function cellStyle(format?: CellFormat): React.CSSProperties | undefined {
+  if (!format) return undefined;
+  return { backgroundColor: format.fillColor, color: format.fontColor, fontWeight: format.bold === undefined ? undefined : format.bold ? 700 : 400, fontStyle: format.italic === undefined ? undefined : format.italic ? 'italic' : 'normal', fontSize: format.fontSize ? `${format.fontSize}pt` : undefined, textAlign: format.horizontalAlignment };
+}
+
+function FormatPreview({ format }: { format: CellFormat }) {
+  const labels: Record<keyof CellFormat, string> = { fillColor: 'Fill', fontColor: 'Text', bold: 'Bold', italic: 'Italic', fontSize: 'Font size', numberFormat: 'Number format', horizontalAlignment: 'Alignment', wrapText: 'Wrap text', autofitColumns: 'Autofit columns' };
+  return <div className="format-preview"><div className="format-swatch" style={cellStyle(format)} aria-label="Text style sample">Aa 123</div><dl>{Object.entries(format).map(([key, value]) => <div key={key}><dt>{labels[key as keyof CellFormat]}</dt><dd>{typeof value === 'boolean' ? value ? 'On' : 'Off' : String(value)}</dd></div>)}</dl></div>;
 }
 
 function WorkbookPreview({ workbook, revision, onError, onReset }: { workbook: DemoWorkbook; revision: number; onError: (message: string) => void; onReset: () => void }) {
@@ -191,9 +221,10 @@ function WorkbookPreview({ workbook, revision, onError, onReset }: { workbook: D
       <div className="sheet-toolbar"><form onSubmit={(e) => { e.preventDefault(); try { workbook.select(rangeText); onError(''); } catch (error) { onError(errorText(error)); } }}><label className="sr-only" htmlFor="range">Selected range</label><input id="range" value={rangeText} onChange={(e) => setRangeText(e.target.value)} aria-label="Selected range" /><ChevronDown size={12} /></form><span className="fx">ƒx</span><span className="formula-display">{r.rows * r.cols === 1 ? String(workbook.formulas[r.startRow]?.[r.startCol] ?? '') : 'Select a cell to view its value or formula'}</span></div>
       <div className="sheet-scroll"><table className="spreadsheet" aria-label="Sample sales data. Click a cell, then Shift-click to select a range."><thead><tr><th className="corner" aria-label="Row numbers" />{Array.from({ length: 6 }, (_, col) => <th key={col} className={col >= r.startCol && col <= r.endCol ? 'col-selected' : ''}>{columnName(col)}</th>)}</tr></thead><tbody>{Array.from({ length: 20 }, (_, row) => <tr key={row}><th className={row >= r.startRow && row <= r.endRow ? 'row-selected' : ''}>{row + 1}</th>{Array.from({ length: 6 }, (_, col) => {
         const value = workbook.data[row]?.[col] ?? '';
+        const format = workbook.formats.get(`${row}:${col}`);
         const selected = row >= r.startRow && row <= r.endRow && col >= r.startCol && col <= r.endCol;
         const edges = selected ? `${row === r.startRow ? ' top-edge' : ''}${row === r.endRow ? ' bottom-edge' : ''}${col === r.startCol ? ' left-edge' : ''}${col === r.endCol ? ' right-edge' : ''}` : '';
-        return <td key={col} className={`${row === 0 ? 'data-header ' : ''}${selected ? 'selected ' : ''}${typeof value === 'number' ? 'numeric ' : ''}${edges}`}><button aria-label={`${columnName(col)}${row + 1}: ${value === '' ? 'empty' : value}`} onClick={(e) => select(row, col, e.shiftKey)} onKeyDown={(e) => { const delta: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }; const move = delta[e.key]; if (!move) return; e.preventDefault(); const nextRow = Math.max(0, Math.min(19, row + move[0])); const nextCol = Math.max(0, Math.min(5, col + move[1])); select(nextRow, nextCol, e.shiftKey); const table = e.currentTarget.closest('table'); (table?.rows[nextRow + 1]?.cells[nextCol + 1]?.firstElementChild as HTMLButtonElement | null)?.focus(); }}>{typeof value === 'number' ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(value)}</button></td>;
+        return <td key={col} className={`${row === 0 ? 'data-header ' : ''}${selected ? 'selected ' : ''}${typeof value === 'number' ? 'numeric ' : ''}${edges}`}><button style={cellStyle(format)} aria-label={`${columnName(col)}${row + 1}: ${value === '' ? 'empty' : value}`} onClick={(e) => select(row, col, e.shiftKey)} onKeyDown={(e) => { const delta: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }; const move = delta[e.key]; if (!move) return; e.preventDefault(); const nextRow = Math.max(0, Math.min(19, row + move[0])); const nextCol = Math.max(0, Math.min(5, col + move[1])); select(nextRow, nextCol, e.shiftKey); const table = e.currentTarget.closest('table'); (table?.rows[nextRow + 1]?.cells[nextCol + 1]?.firstElementChild as HTMLButtonElement | null)?.focus(); }}>{typeof value === 'number' ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(value)}</button></td>;
       })}</tr>)}</tbody></table></div><div className="sheet-bottom"><span className="sheet-tab"><Table2 size={14} />Sales</span><span>{r.rows * r.cols} cells selected</span></div>
     </div><div className="workbook-caption"><span><Grid2X2 size={15} />Click or Shift-click cells to change the selection.</span><button className="text-button" onClick={() => workbook.select('A1:F9')}>Select sample data <ArrowRight size={14} /></button></div>
     {!!workbook.charts.length && <section className="workbook-charts" aria-label="Created charts"><h3>Workbook charts <span>{workbook.charts.length}</span></h3>{workbook.charts.map((chart) => <div className="workbook-chart" key={chart.id}><Suspense fallback={<p className="chart-loading" role="status">Loading chart…</p>}><ChartPreview action={chart.action} snapshot={chart.snapshot} /></Suspense></div>)}<p className="chart-source">Sample charts capture the data when created. Charts created in Excel stay linked to their source cells.</p></section>}
@@ -228,7 +259,7 @@ function SettingsDialog({ apiKey, model, serverKey, theme, onThemeChange, onClos
       <input className="text-input" id="model" value={draftModel} onChange={(e) => setDraftModel(e.target.value)} list="models" required maxLength={100} />
       <datalist id="models"><option value="gemini-helium" /><option value="gemini-3.8-flash" /><option value="gemini-3.5-flash-lite" /><option value="gemini-4-neon" /></datalist>
       <p className="field-help">Use a text model available to your API project.</p>
-      <div className="data-note"><ShieldCheck size={18} /><p>Only the cells you include, your prompt, and recent chat are sent to Google. Your entire workbook is never uploaded.</p></div>
+      <div className="data-note"><ShieldCheck size={18} /><p>Whole sheet shares the active sheet’s used range, up to 20,000 cells. Selection shares up to 2,000 selected cells. No cells shares only your prompt and recent chat. Other worksheets are not included.</p></div>
       {error && <p className="field-error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="button" className="text-button" disabled={!draftKey} onClick={() => { setDraftKey(''); }}>Clear key</button><button className="primary-button" type="submit">Save connection <ArrowRight size={16} /></button></div>
     </form>
