@@ -33,6 +33,8 @@ From a terminal in this folder, run `npm run unsideload`. Close the server windo
 
 ## Share with friends without a local server
 
+To install the already-hosted app in **Windows desktop Excel**, follow [WINDOWS-HOSTED.md](WINDOWS-HOSTED.md). Use the hosted manifest and a trusted shared-folder catalog; the local setup scripts above are not needed for that installation.
+
 For the easiest friend experience, the owner hosts the app once on a **public HTTPS URL**. Friends then install a tiny manifest; they do not need Node.js or these setup scripts.
 
 **Cloudflare Pages:** follow [CLOUDFLARE.md](CLOUDFLARE.md). This project includes Pages Functions and an automatic hosted `/manifest.xml` download. The steps below are for conventional Node.js hosting.

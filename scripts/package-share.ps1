@@ -59,6 +59,8 @@ try {
 
 Hosted app: $BaseUrl
 
+## Excel on the web
+
 1. Extract this ZIP.
 2. Open a workbook in Excel on the web: https://office.com/
 3. Choose Home > Add-ins > More Settings > Upload My Add-in (labels vary by Office version).
@@ -66,10 +68,25 @@ Hosted app: $BaseUrl
 5. Choose Home > Gemini. In Settings, add your own Gemini API key.
 6. Select cells, enable Include selected cells, and enter a prompt.
 
+## Windows desktop Excel (including personal Microsoft accounts)
+
+1. Create a permanent folder, such as Documents\Gemini-Excel-Catalog, and put the extracted manifest.xml inside.
+2. Right-click the folder > Properties > Sharing > Share. Share with your own Windows account with Read/Write access.
+3. Copy the Network Path Windows displays, for example \\YOUR-PC\Gemini-Excel-Catalog.
+4. In Excel: File > Options > Trust Center > Trust Center Settings > Trusted Add-in Catalogs.
+5. Paste the network path into Catalog Url, choose Add catalog, check Show in Menu, and click OK.
+6. Close all Excel windows, then reopen Excel.
+7. Choose Home > Add-ins > Advanced > Shared Folder, select Gemini for Excel, and click Add. Some versions use Insert > My Add-ins > Shared Folder.
+8. Choose Home > Gemini and enter your Gemini API key in Settings.
+
+Keep the folder in place. Use the network path, not a C:\ path or the hosted website address, for Catalog Url.
+If Shared Folder is missing, check Show in Menu and restart Excel. If empty, check that the network path opens in File Explorer and contains manifest.xml, then Refresh the add-ins list.
+
 You do not need Node.js or a local server. The app owner must keep the hosted app online.
 This ZIP uses the Office XML manifest; upload the extracted XML, not the ZIP.
 For organization deployment, your administrator can upload the XML through Microsoft 365 Integrated apps.
 For desktop testing options, see https://learn.microsoft.com/office/dev/add-ins/testing/test-debug-office-add-ins
+Shared-folder installation is a testing/sideloading route; general distribution uses Microsoft Marketplace.
 No API key is included in this package.
 "@ | Set-Content (Join-Path $Friends 'INSTALL.md') -Encoding UTF8
         $FriendsZip = Join-Path $Release "Gemini-Excel-Friends-$Version.zip"

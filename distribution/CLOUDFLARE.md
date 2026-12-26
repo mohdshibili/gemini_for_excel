@@ -26,6 +26,8 @@ Use the **production** address shown in Cloudflare, such as `https://your-projec
 3. In Excel on the web, open a workbook and choose **Home → Add-ins → More Settings → Upload My Add-in**. Select the downloaded XML. Office menu labels and upload availability vary by account.
 4. Choose **Home → Gemini**, enter a key in Settings, select cells, and send a prompt.
 
+**Windows desktop Excel:** use the [hosted Windows installation steps](WINDOWS-HOSTED.md). The **Upload My Add-in** instructions above apply to Excel on the web. Desktop installation uses a trusted shared-folder catalog, including with personal Microsoft accounts.
+
 Send friends that manifest download link. They do not need Node.js or a Cloudflare account. They upload the XML, not the project ZIP. For a ZIP containing the hosted manifest and installation instructions, run on Windows:
 
 ```powershell
