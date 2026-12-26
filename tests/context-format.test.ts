@@ -19,7 +19,7 @@ describe('Context-aware formatting', () => {
     expect(input.workbook_context).toEqual({ ...context, scope: 'selection' });
     expect(input.context_status).toContain('Data is attached');
     expect(body.system_instruction).toContain('kind format');
-    expect(body.response_format.schema.properties.actions.items.anyOf).toHaveLength(3);
+    expect(body.response_format).toEqual({ type: 'text', mime_type: 'application/json' });
   });
   it('accepts overlapping body/header formatting while retaining selection and color validation', () => {
     expect(validateAnswer({ message: 'Colors', actions: [{ ...format, range: context.address }, format] }, context).actions).toHaveLength(2);

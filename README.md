@@ -23,7 +23,7 @@ Open **http://localhost:3000**. To enable Gemini, either:
 - Open **Settings**, paste a key from [Google AI Studio](https://aistudio.google.com/apikey), choose your model, and select **Save connection**. Reopening the pane in the same profile restores both. Uncheck **Remember key on this device** before saving for a session-only key; the model is still remembered. To remove the saved key, choose **Clear key → Save connection**.
 - Set `GEMINI_API_KEY` in `.env`, then restart the server. The key remains server-side and is never bundled into the frontend.
 
-The default model is `gemini-helium`. Override `GEMINI_MODEL` in `.env` or enter an available text model ID in Settings. API availability and billing depend on your Google project. Requests use the Gemini Interactions API with structured JSON output and `store: false`.
+The default model is `gemini-helium`. Override `GEMINI_MODEL` in `.env` or enter an available text model ID in Settings. API availability and billing depend on your Google project. Requests use the Gemini Interactions API in JSON mode with `store: false`; the add-in validates answers and worksheet actions. Chat distinguishes rejected keys, unavailable models, project access restrictions, and quota errors when Google identifies the cause.
 
 ## Load in Excel
 

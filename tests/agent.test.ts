@@ -35,7 +35,7 @@ describe('Gemini worksheet agent', () => {
       .mockResolvedValueOnce(reply(toolStep)).mockResolvedValueOnce(reply(answer));
     await generateAnswer(input, 'key', 'gemini-custom', undefined, fetcher);
     const last = JSON.parse(fetcher.mock.calls[2][1]!.body as string);
-    expect(last.response_format.schema.properties).not.toHaveProperty('calculations');
+    expect(last.system_instruction).toContain('No calculator calls are available');
     expect(JSON.parse(last.input).calculator_results).toEqual([{ range: 'A1', error: 'The calculation must stay inside the shared cells.' }, calculateRange(snapshot, call)]);
     expect(() => calculateRange(snapshot, { ...call, groupBy: 'C4:C7' })).toThrow('same rows');
   });
