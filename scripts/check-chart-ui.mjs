@@ -27,6 +27,14 @@ const officeStub = `
   window.__selectedAddress = 'A1';
   window.__officeRanges = {};
   window.__tablesCreated = [];
+  window.__pivotSheets = 0;
+  const newReport = () => {
+    window.__pivotSheets++;
+    const fields = { add() {}, getItem(name) { return name; } };
+    return { getRange: address => ({ address }), activate() {}, pivotTables: { add: () => ({
+      hierarchies: fields, rowHierarchies: fields, columnHierarchies: fields, dataHierarchies: { add: () => ({}) }
+    }) } };
+  };
   const tables = { load() {}, items: [], add(target, headers) { window.__tablesCreated.push([target.address, headers]); } };
   const sheet = { id: 'sheet-1', name: 'Sheet1', tables, load() {}, getRange: (address) => range(address), getUsedRangeOrNullObject: () => range('C4:G14') };
   function range(address) {
@@ -36,7 +44,7 @@ const officeStub = `
       format: { fill: {}, font: {}, autofitColumns() {} } };
   }
   window.Excel = { HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, run: async (callback) => callback({ workbook: {
-    getSelectedRange: () => range(window.__selectedAddress), worksheets: { getActiveWorksheet: () => sheet, getItem: () => sheet }
+    getSelectedRange: () => range(window.__selectedAddress), worksheets: { getActiveWorksheet: () => sheet, getItem: () => sheet, add: newReport }
   }, sync: async () => {} }) };
 `;
 await fs.mkdir(root, { recursive: true });
@@ -100,7 +108,12 @@ try {
         usedTestKey = Object.entries(message.params.request.headers).some(([name, value]) => name.toLowerCase() === 'x-gemini-key' && value === testKey);
       }
       const sampleRows = [Array.from({length:7}, (_,i) => `Column ${i+1}`), ...Array.from({length:11}, (_,r) => Array.from({length:7}, (_,c) => r*7+c+1))];
-      const answer = input?.prompt === 'create a sample data table' ? { message: 'Sample records', actions: [
+      const advanced = {
+        'Create a PivotTable': { message: 'Group revenue by region.', actions: [{ kind: 'pivot', range: 'C4:G14', label: 'Revenue by region', rows: ['Region'], columns: [], measures: [{ field: 'Revenue', aggregate: 'sum' }] }] },
+        'Draft Power Query M': { message: 'Use a named table called Orders.', actions: [], draft: { language: 'power-query-m', code: 'let Source = Excel.CurrentWorkbook(){[Name="Orders"]}[Content]\nin Source' } },
+        'Draft VBA': { message: 'Review the macro in Excel.', actions: [], draft: { language: 'vba', code: 'Sub FitColumns()\n    Selection.Columns.AutoFit\nEnd Sub' } },
+      };
+      const answer = advanced[input?.prompt] ?? (input?.prompt === 'create a sample data table' ? { message: 'Sample records', actions: [
         { kind: 'values', range: 'BI12:BO23', label: 'Sample records', cells: sampleRows }, { kind: 'table', range: 'BI12:BO23', label: 'Create table' },
       ] } : input && /color/i.test(input.prompt) ? {
         message: 'Review the header, body, and total colors. All values and formulas are preserved.',
@@ -112,7 +125,7 @@ try {
       } : {
         message: 'Here’s the sales data for your selected range. Review the cells below, then apply the changes to your workbook.',
         actions: [{ kind: 'values', label: 'Sales by month and region', range: 'C4:G14', cells: excelSample }],
-      };
+      });
       const failed = chat && failNextChat;
       if (failed) failNextChat = false;
       const body = office ? officeStub : JSON.stringify(failed ? {error:'Plan could not finish.'} : chat ? answer : { configured: mockHost && serverConfigured, model: 'gemini-3.5-flash-lite' });
@@ -312,6 +325,28 @@ try {
   assert.deepEqual(await evaluate('window.__tablesCreated'), [['Sheet1!BI12:BO23', true]]);
   assert.equal(await evaluate('window.__officeRanges["BI12:BO23"].values[11][6]'), 77);
   console.log('PASS screenshot workflow: restored draft on failure, clean retry, automatic 84-cell write and native table call at BI12:BO23');
+  await click('[aria-label="New conversation"]');
+  await contextMode('sheet');
+  await submit('Create a PivotTable');
+  await wait('document.querySelector(".proposal .primary-button")?.textContent === "Create PivotTable"');
+  assert.equal(await evaluate('window.__pivotSheets'), 0, 'A new worksheet needs explicit review even in Auto-apply');
+  assert.match(await evaluate('document.querySelector(".proposal").textContent'), /A1 on a new worksheet/);
+  await click('.proposal .primary-button');
+  await wait('document.querySelector(".proposal .primary-button")?.textContent === "Applied"');
+  assert.equal(await evaluate('window.__pivotSheets'), 1);
+  await click('[aria-label="New conversation"]');
+  await contextMode('none');
+  await evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { async writeText(text) { window.__copiedCode = text; } } })`);
+  for (const [prompt, code] of [['Draft Power Query M', 'let Source = Excel.CurrentWorkbook(){[Name="Orders"]}[Content]\nin Source'], ['Draft VBA', 'Sub FitColumns()\n    Selection.Columns.AutoFit\nEnd Sub']]) {
+    await submit(prompt);
+    await wait('document.querySelector(".code-draft button")');
+    assert.equal(await evaluate('document.querySelectorAll(".proposal").length'), 0);
+    await click('.code-draft button');
+    assert.equal(await evaluate('window.__copiedCode'), code);
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+    await click('[aria-label="New conversation"]');
+  }
+  console.log('PASS reviewed native PivotTable; M and VBA copy only code, without workbook actions or pane overflow');
   const openSettings = () => click('[aria-label="Settings"]');
   const saveSettings = async () => {
     await click('dialog button[type="submit"]');

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ExcelWorkbook } from '../src/workbook';
-import { type ChartAction, type Selection } from '../shared/contracts';
+import { ExcelWorkbook, UnconfirmedWrite } from '../src/workbook';
+import { type ChartAction, type PivotAction, type Selection } from '../shared/contracts';
+import { generateAnswer } from '../server/gemini';
+import { handlePagesApi } from '../server/pages';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -23,15 +25,37 @@ function host(values: (string | number)[][] = [[5, 10]], address = 'A1:B1') {
   const sync = vi.fn().mockResolvedValue(undefined);
   const getSelectedRange = vi.fn(() => original);
   const getActiveWorksheet = vi.fn(() => sheet);
-  const run = vi.fn(async (callback: (context: unknown) => Promise<unknown>) => callback({ workbook: { getSelectedRange, worksheets: { getItem, getActiveWorksheet } }, sync }));
+  const dataField = { summarizeBy: '' };
+  const pivot = { hierarchies: { getItem: vi.fn((name: string) => ({ name })) }, rowHierarchies: { add: vi.fn() }, columnHierarchies: { add: vi.fn() }, dataHierarchies: { add: vi.fn(() => dataField) } };
+  const report = { getRange: vi.fn(() => ({ address: 'Report!A1' })), pivotTables: { add: vi.fn(() => pivot) }, activate: vi.fn() };
+  const addSheet = vi.fn(() => report);
+  const run = vi.fn(async (callback: (context: unknown) => Promise<unknown>) => callback({ workbook: { getSelectedRange, worksheets: { getItem, getActiveWorksheet, add: addSheet } }, sync }));
   vi.stubGlobal('Excel', { run, HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, ChartType: { columnClustered: 'ColumnClustered', barClustered: 'BarClustered', line: 'Line', pie: 'Pie' }, ChartSeriesBy: { columns: 'Columns' } });
   const supported = vi.fn(() => true);
   vi.stubGlobal('Office', { context: { requirements: { isSetSupported: supported } } });
-  return { target, original, getItem, getSelectedRange, getActiveWorksheet, sheet, sync, run, chart, chartAdd, firstSeries, nextSeries, supported };
+  return { target, original, getItem, getSelectedRange, getActiveWorksheet, sheet, sync, run, chart, chartAdd, firstSeries, nextSeries, supported, addSheet, report, pivot, dataField };
 }
 const snapshot: Selection = { sheetId: 'sheet-id', sheetName: 'Sales', address: 'A1:B1', values: [[5, 10]], formulas: [[5, 10]] };
 
 describe('Office.js writes', () => {
+  it('recovers the blank Sheet1!A1 request through the Pages API and writes the whole matrix in Excel', async () => {
+    const mock = host([['']], 'A1');
+    mock.original.isNullObject = true;
+    const book = new ExcelWorkbook(), selection = await book.readSheet();
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ output_text: JSON.stringify({ message: 'Sample', script: `write('A1', [['Units'], [3]]);` }) }));
+    const request = new Request('https://excel.test/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-gemini-key': 'test' }, body: JSON.stringify({ prompt: 'create a sample data', selection, history: [] }) });
+    const response = await handlePagesApi(request, {}, (input, key, model, signal) => generateAnswer(input, key, model, signal, fetcher));
+    expect(response.status).toBe(200);
+    const answer = await response.json();
+    expect(answer.message).toContain('built-in example');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const dest = { values: Array.from({ length: 9 }, () => Array(6).fill('')), formulas: Array.from({ length: 9 }, () => Array(6).fill('')), load: vi.fn() };
+    const originalGet = mock.sheet.getRange.getMockImplementation()!;
+    mock.sheet.getRange.mockImplementation(address => address === 'A1:F9' ? dest : originalGet(address));
+    await book.apply(answer.actions, selection);
+    expect(dest.values[0]).toEqual(['Month', 'Region', 'Product', 'Units', 'Unit price', 'Revenue']);
+    expect(dest.values[8][5]).toBe(3060);
+  });
   it('creates a native table over the staged BI12:BO23 values, and checks existing tables before any writes', async () => {
     const blank = Array.from({ length: 12 }, () => Array<string>(7).fill(''));
     const mock = host(blank, 'BI12:BO23');
@@ -165,5 +189,37 @@ describe('Native Excel charts', () => {
     mock.supported.mockReturnValue(false);
     await expect(new ExcelWorkbook().apply([action], source)).rejects.toThrow('ExcelApi 1.7');
     expect(mock.run).not.toHaveBeenCalled();
+  });
+});
+
+describe('Native PivotTables', () => {
+  const values = [['Region', 'Quarter', 'Revenue'], ['North', 'Q1', 100], ['South', 'Q1', 80]];
+  const source: Selection = { ...snapshot, address: 'C4:E6', values, formulas: values };
+  const action: PivotAction = { kind: 'pivot', label: 'Revenue report', range: source.address, rows: ['Region'], columns: ['Quarter'], measures: [{ field: 'Revenue', aggregate: 'average' }] };
+
+  it('creates a fresh report sheet using the pinned source and the requested native hierarchies', async () => {
+    const mock = host(values, source.address);
+    await new ExcelWorkbook().apply([action], source);
+    expect(mock.getItem).toHaveBeenCalledWith(source.sheetId);
+    expect(mock.addSheet).toHaveBeenCalledOnce();
+    expect(mock.report.pivotTables.add).toHaveBeenCalledWith(expect.stringMatching(/^Pivot_\w+$/), mock.original, { address: 'Report!A1' });
+    expect(mock.pivot.rowHierarchies.add).toHaveBeenCalledWith({ name: 'Region' });
+    expect(mock.pivot.columnHierarchies.add).toHaveBeenCalledWith({ name: 'Quarter' });
+    expect(mock.pivot.dataHierarchies.add).toHaveBeenCalledWith({ name: 'Revenue' });
+    expect(mock.dataField.summarizeBy).toBe('Average');
+    expect(mock.report.activate).toHaveBeenCalledOnce();
+    expect(mock.original.values).toEqual(values);
+  });
+
+  it('never adds a worksheet on unsupported hosts or stale data; flags an unconfirmed write after a sync error', async () => {
+    const mock = host(values, source.address);
+    mock.supported.mockReturnValueOnce(false);
+    const book = new ExcelWorkbook();
+    await expect(book.apply([action], source)).rejects.toThrow('ExcelApi 1.8');
+    await expect(book.apply([action], { ...source, values: [values[0], values[2], values[1]] })).rejects.toThrow('changed since');
+    expect(mock.addSheet).not.toHaveBeenCalled();
+    mock.sync.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Excel write failed'));
+    await expect(book.apply([action], source)).rejects.toBeInstanceOf(UnconfirmedWrite);
+    expect(mock.addSheet).toHaveBeenCalledOnce();
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { generateAnswer } from '../server/gemini';
 import { runWorksheetProgram } from '../server/worksheet-program';
-import { chartData, sourceSnapshot, type Selection } from '../shared/contracts';
+import { chartData, sourceSnapshot, validateAnswer, type Selection } from '../shared/contracts';
 import { needsFormulaReview } from '../src/auto-apply';
 import { DemoWorkbook } from '../src/workbook';
 
@@ -16,6 +16,69 @@ chart('bar','Totals',dest,range(1,0,rows-1,1),[{name:'Total',range:range(1,6,row
 const reply = (step: unknown) => Response.json({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify(step) }] }] });
 
 describe('Worksheet programs', () => {
+  const emptySheet: Selection = { ...snapshot, scope: 'sheet', address: 'A1', values: [['']], formulas: [['']] };
+  const invalidScript = { message: 'Generate rows', script: 'write("A1", [["Unit"],[2]])' };
+
+  it('repairs with precise helper feedback and a direct data grid, inferring its bounds', async () => {
+    const cells = [['Product', 'Units'], ['Boxes', 10], ['Pens', 6]];
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(reply(invalidScript)).mockResolvedValueOnce(reply({ message: 'Example inventory', actions: [{ kind: 'values', label: 'Inventory', startCell: 'A1', cells }] }));
+    const answer = await generateAnswer({ selection: emptySheet, prompt: 'create a sample data', history: [] }, 'test', 'gemini-test', signal, fetcher);
+    const repair = JSON.parse(JSON.parse(String(fetcher.mock.calls[1][1]?.body)).input).validation_feedback;
+    expect(repair.reason).toContain('2-D array first');
+    expect(answer.actions).toEqual([{ kind: 'values', label: 'Inventory', range: 'A1:B3', cells }]);
+  });
+
+  it('does not replace a tailored, contextual, nonempty, or selection request with built-in sample data', async () => {
+    const request = { selection: emptySheet, prompt: 'create a sample data', history: [] };
+    for (const input of [{ ...request, prompt: 'create a sample data set of 100 invoices' }, { ...request, history: [{ role: 'user' as const, text: 'Use the inventory columns we discussed' }] }, { ...request, selection: snapshot }, { ...request, selection: { ...emptySheet, formulas: [['=""']] } }]) {
+      const invalid = vi.fn<typeof fetch>(async () => reply(invalidScript));
+      await expect(generateAnswer(input, 'test', 'gemini-test', signal, invalid)).rejects.toThrow('Automatic correction');
+    }
+    const limited = vi.fn<typeof fetch>(async () => new Response(null, { status: 429 }));
+    await expect(generateAnswer(request, 'test', 'gemini-test', signal, limited)).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('checks inferred writes against selection, rectangle, and Excel limits, without relaxing explicit ranges', async () => {
+    const action = { kind: 'values', label: 'Data', startCell: 'BI12', cells: [[1, 2], [3, 4]] };
+    for (const edit of [{ ...action, startCell: 'BO23' }, { ...action, startCell: 'XFD1048576' }, { ...action, cells: [[1], [2, 3]] }, { ...action, range: 'BI12' }]) {
+      const fetcher = vi.fn<typeof fetch>(async () => reply({ message: 'Rows', actions: [edit] }));
+      await expect(generateAnswer({ selection: snapshot, prompt: 'Write rows', history: [] }, 'test', 'gemini-test', signal, fetcher)).rejects.toThrow('Automatic correction');
+    }
+  });
+
+  it('validates PivotTable fields against staged values and rejects conflicting layouts and later source edits', async () => {
+    const create = `const dest=write([['Region','Product','Units'],['North','Lamp',4]]); pivot(dest,['Region'],[{field:'Units',aggregate:'sum'}],['Product']);`;
+    const answer = await program(create, emptySheet);
+    expect(answer.actions[1]).toMatchObject({ kind: 'pivot', range: 'A1:C2', rows: ['Region'], columns: ['Product'], measures: [{ field: 'Units', aggregate: 'sum' }] });
+    for (const script of [create.replace("field:'Units'", "field:'Unknown'"), create.replace("['Product']", "['Region']"), create.replace("'Lamp',4", "'Lamp','four'"), create + 'write([[5]],1,2);']) await expect(program(script, emptySheet)).rejects.toThrow();
+    expect(() => validateAnswer(answer, null)).toThrow('without an attached');
+    const book = new DemoWorkbook(), before = await book.readSheet();
+    const demoPlan = await program(`write([['new']],10,0); pivot(sheet.address,['Region'],[{field:'Revenue',aggregate:'sum'}]);`, before);
+    await expect(book.apply(demoPlan.actions, before)).rejects.toThrow('only previews');
+    expect(await book.readSheet()).toEqual(before);
+  });
+
+  it('allows a PivotTable across the full shared sheet without expanding cell-write limits', async () => {
+    const values = [['Month', 'Units'], ...Array.from({ length: 9999 }, () => ['January', 12])];
+    const source: Selection = { ...emptySheet, address: 'A1:B10000', values, formulas: values };
+    const answer = { message: 'Total units', actions: [{ kind: 'pivot', label: 'Unit totals', range: source.address, rows: ['Month'], measures: [{ field: 'Units', aggregate: 'sum' }] }] };
+    expect(validateAnswer(answer, source).actions[0]).toMatchObject({ kind: 'pivot', range: source.address });
+    expect(() => validateAnswer({ ...answer, actions: [{ kind: 'values', label: 'Too many cells', range: source.address, cells: values }] }, source)).toThrow();
+  });
+
+  it('uses the plan description for a returned write, accepts fenced script bodies, and does not relay thrown data', async () => {
+    const answer = await program('```js\nreturn write([[1]]);\n```');
+    expect(answer.message).toBe('Worksheet plan');
+    expect(answer.actions[0].range).toBe('BI12');
+    await expect(program('throw Error("private cell content")')).rejects.toThrow(/^The worksheet script stopped before it produced a plan\.$/);
+  });
+
+  it.each([['power-query-m', 'let Source = 1 in Source'], ['vba', 'Sub Example()\n  MsgBox "Sales"\nEnd Sub']])('returns %s as copy-only code, with no sheet required', async (language, code) => {
+    const answer = { message: 'Editor draft', actions: [], draft: { language, code } };
+    const fetcher = vi.fn<typeof fetch>(async () => reply(answer));
+    expect(await generateAnswer({ selection: null, prompt: 'Draft code', history: [] }, 'test', 'gemini-test', signal, fetcher)).toEqual(answer);
+    expect(() => validateAnswer({ ...answer, actions: [{ kind: 'values', label: 'Data', range: 'A1', cells: [[1]] }] }, emptySheet)).toThrow('manual use');
+  });
   it('builds 84 selected cells, native table, header style and chart from a compact program', async () => {
     const { actions } = await program(sample);
     expect(actions.map(a => [a.kind, a.range])).toEqual([['values', 'BI12:BO23'], ['table', 'BI12:BO23'], ['format', 'BI12:BO12'], ['chart', 'BI12:BO23']]);

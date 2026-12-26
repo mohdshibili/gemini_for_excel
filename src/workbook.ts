@@ -1,4 +1,6 @@
 import { type Action, type Cell, type CellFormat, type ChartAction, type Matrix, type Selection, MAX_CELLS, MAX_SHEET_CELLS, columnName, contains, intersects, literalCell, parseRange, sameSnapshot, selectionSchema, sourceSnapshot, validateAnswer } from '../shared/contracts';
+import { sampleData } from '../shared/sample-data';
+export { sampleData } from '../shared/sample-data';
 
 export interface Workbook {
   mode: 'excel' | 'demo';
@@ -7,18 +9,6 @@ export interface Workbook {
   apply(actions: Action[], snapshot: Selection): Promise<void>;
   subscribe(callback: () => void): () => void;
 }
-
-export const sampleData: Matrix = [
-  ['Month', 'Region', 'Product', 'Units', 'Unit price', 'Revenue'],
-  ['January', 'North', 'Desk lamp', 42, 45, 1890],
-  ['January', 'South', 'Desk lamp', 38, 45, 1710],
-  ['February', 'North', 'Desk lamp', 56, 45, 2520],
-  ['February', 'South', 'Desk lamp', 47, 45, 2115],
-  ['March', 'North', 'Desk lamp', 64, 45, 2880],
-  ['March', 'South', 'Desk lamp', 59, 45, 2655],
-  ['April', 'North', 'Desk lamp', 72, 45, 3240],
-  ['April', 'South', 'Desk lamp', 68, 45, 3060],
-];
 
 export class DemoWorkbook implements Workbook {
   mode = 'demo' as const;
@@ -54,6 +44,7 @@ export class DemoWorkbook implements Workbook {
   }
   async apply(actions: Action[], snapshot: Selection) {
     validateAnswer({ message: 'Apply', actions }, snapshot);
+    if (actions.some(action => action.kind === 'pivot')) throw new Error('Open the add-in in Excel to create a native PivotTable. The browser sample only previews the layout.');
     // Compare pinned cells, not the user's current selection.
     const current = snapshot.scope === 'sheet' ? await this.readSheet() : this.snapshot(snapshot.address);
     if (!sameSnapshot(snapshot, current)) throw new Error('These cells have changed since the proposal. Ask again to use the latest data.');
@@ -63,6 +54,7 @@ export class DemoWorkbook implements Workbook {
       if (action.kind === 'table' && this.tables.some(table => intersects(parseRange(table), range))) throw new Error('An existing table overlaps this destination. Choose empty cells or update the existing table.');
     }
     for (const [index, action] of actions.entries()) {
+      if (action.kind === 'pivot') continue; // Preflight above rejects the entire plan in the demo.
       if (action.kind === 'table') { this.tables.push(action.range); continue; }
       if (action.kind === 'chart') {
         this.charts.push({ id: crypto.randomUUID(), action: structuredClone(action), snapshot: sourceSnapshot(snapshot, action.range, actions.slice(0, index)) });
@@ -161,6 +153,9 @@ export class ExcelWorkbook implements Workbook {
     if (actions.some((action) => action.kind === 'chart') && !Office.context.requirements.isSetSupported('ExcelApi', '1.7')) {
       throw new Error('Creating charts requires ExcelApi 1.7. Update Excel or open the workbook in Excel on the web.');
     }
+    if (actions.some(action => action.kind === 'pivot') && !Office.context.requirements.isSetSupported('ExcelApi', '1.8')) {
+      throw new Error('Creating a PivotTable requires ExcelApi 1.8. Update Excel or open the workbook in Excel on the web.');
+    }
     await Excel.run(async (context) => {
       const sheet = context.workbook.worksheets.getItem(snapshot.sheetId);
       let current: Selection;
@@ -205,6 +200,18 @@ export class ExcelWorkbook implements Workbook {
       }
       let chartIndex = 0;
       for (const action of actions) {
+        if (action.kind === 'pivot') {
+          // Excel assigns the new sheet an available name; an expanding report cannot overwrite existing cells.
+          const report = context.workbook.worksheets.add();
+          const name = `Pivot_${crypto.randomUUID().replaceAll('-', '')}`;
+          const pivot = report.pivotTables.add(name, sheet.getRange(action.range), report.getRange('A1'));
+          for (const field of action.rows) pivot.rowHierarchies.add(pivot.hierarchies.getItem(field));
+          for (const field of action.columns) pivot.columnHierarchies.add(pivot.hierarchies.getItem(field));
+          const aggregation = { sum: 'Sum', count: 'Count', average: 'Average', min: 'Min', max: 'Max' } as const;
+          for (const measure of action.measures) pivot.dataHierarchies.add(pivot.hierarchies.getItem(measure.field)).summarizeBy = aggregation[measure.aggregate];
+          report.activate();
+          continue;
+        }
         if (action.kind === 'table') { sheet.tables.add(sheet.getRange(action.range), true); continue; }
         if (action.kind === 'chart') {
           const types = { column: Excel.ChartType.columnClustered, bar: Excel.ChartType.barClustered, line: Excel.ChartType.line, pie: Excel.ChartType.pie };
@@ -230,7 +237,7 @@ export class ExcelWorkbook implements Workbook {
         else target.values = action.cells.map((row) => row.map(literalCell));
       }
       try { await context.sync(); }
-      catch { throw new UnconfirmedWrite('Excel could not confirm all changes. Check the target cells, tables and charts before making a new request; some changes may have applied.'); }
+      catch { throw new UnconfirmedWrite('Excel could not confirm all changes. Check the target cells, tables, charts and any new worksheets before making a new request; some changes may have applied.'); }
     });
   }
 }

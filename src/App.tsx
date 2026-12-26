@@ -13,6 +13,11 @@ const sheetExamples = ['Summarize this data', 'Create a chart', 'Add colors'];
 const generalExamples = ['When should I use XLOOKUP?', 'Explain absolute cell references'];
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 
+function replyText(message: Message) {
+  const draft = message.answer?.draft;
+  return draft ? `${message.text}\n\n${draft.language} (manual draft):\n${draft.code}` : message.text;
+}
+
 export function App() {
   const [workbook, setWorkbook] = useState<Workbook | null>(null);
   const [bootError, setBootError] = useState('');
@@ -106,7 +111,7 @@ export function App() {
       let answer: Answer;
       if (sample) answer = validateAnswer(demoAnswer(text, snapshot), snapshot);
       else {
-        const payload = JSON.stringify({ prompt: text, model, selection: snapshot, history: messages.slice(-12).map((m) => ({ role: m.role, text: m.text.slice(0, 15930) + (m.applied ? '\n[Changes applied to the worksheet.]' : m.unconfirmed ? '\n[Excel could not confirm these changes.]' : '') })) });
+        const payload = JSON.stringify({ prompt: text, model, selection: snapshot, history: messages.slice(-12).map((m) => ({ role: m.role, text: replyText(m).slice(0, 15930) + (m.applied ? '\n[Changes applied to the worksheet.]' : m.unconfirmed ? '\n[Excel could not confirm these changes.]' : '') })) });
         if (new TextEncoder().encode(payload).byteLength > MAX_REQUEST_BYTES) throw new Error('The sheet data and chat exceed 2 MB. Choose Selection to share fewer cells, or start a new conversation.');
         const response = await fetch('/api/chat', {
           method: 'POST', signal: abort.signal,
@@ -119,7 +124,8 @@ export function App() {
       }
       abort.signal.throwIfAborted();
       const reply: Message = { id: crypto.randomUUID(), role: 'assistant', text: answer.message, answer, snapshot, sample };
-      if (autoApply && snapshot && needsFormulaReview(answer.actions, snapshot)) reply.reviewNote = 'Review required: this plan uses a formula outside Auto-apply’s local arithmetic and aggregate functions.';
+      if (autoApply && answer.actions.some(action => action.kind === 'pivot')) reply.reviewNote = 'Review required: each PivotTable adds a worksheet.';
+      else if (autoApply && snapshot && needsFormulaReview(answer.actions, snapshot)) reply.reviewNote = 'Review required: this plan uses a formula outside Auto-apply’s local arithmetic and aggregate functions.';
       setMessages((current) => [...current, reply]);
       if (autoApply && snapshot && answer.actions.length && !reply.reviewNote) await apply(reply);
     } catch (e) {
@@ -185,8 +191,9 @@ export function App() {
               </details>}
           </section>}
           <div className="messages" aria-live="polite" aria-relevant="additions">{messages.map((message) => <article key={message.id} className={`message message--${message.role}`}>
-            {message.role === 'assistant' && <div className="message-byline"><Asterisk size={15} />{message.sample ? 'Local sample' : 'Gemini'}<button className="icon-button" aria-label="Copy response" title="Copy response" onClick={() => { void copy(message.text); }}><Copy size={14} /></button></div>}
+            {message.role === 'assistant' && <div className="message-byline"><Asterisk size={15} />{message.sample ? 'Local sample' : 'Gemini'}<button className="icon-button" aria-label="Copy response" title="Copy response" onClick={() => { void copy(replyText(message)); }}><Copy size={14} /></button></div>}
             <p className="message-text">{message.text}</p>
+            {message.answer?.draft && <CodeDraft draft={message.answer.draft} onCopy={copy} />}
             {!!message.answer?.actions.length && <Proposal message={message} mode={workbook.mode} applying={applying} busy={busy} onApply={() => { void apply(message); }} onCopy={() => { void copy(JSON.stringify(message.answer?.actions, null, 2)); }} />}
           </article>)}</div>
           {busy && <div className="thinking" role="status"><Asterisk size={18} className="spin" /><span>{applying ? 'Applying worksheet changes…' : contextMode === 'sheet' ? 'Working with your sheet…' : contextMode === 'selection' ? 'Working with your selection…' : 'Thinking…'}</span></div>}
@@ -213,23 +220,40 @@ export function App() {
   </div>;
 }
 
+function CodeDraft({ draft, onCopy }: { draft: NonNullable<Answer['draft']>; onCopy: (code: string) => Promise<void> }) {
+  const isQuery = draft.language === 'power-query-m';
+  const name = isQuery ? 'Power Query M' : 'VBA';
+  return <section className="code-draft" aria-label={`${name} draft`}>
+    <header><strong>{name} draft</strong><button className="text-button" onClick={() => { void onCopy(draft.code); }}><Copy size={14} />Copy code</button></header>
+    <pre tabIndex={0} aria-label={`${name} code`}><code>{draft.code}</code></pre>
+    <p>{isQuery ? 'In Power Query Editor, open a blank query and paste this into Home → Advanced Editor. Review it before loading.' : 'In desktop Excel, open Developer → Visual Basic and paste this into the appropriate module. Review it before running; save as .xlsm to keep it.'}</p>
+  </section>;
+}
+
 function Proposal({ message, mode, applying, busy, onApply, onCopy }: { message: Message; mode: Workbook['mode']; applying: boolean; busy: boolean; onApply: () => void; onCopy: () => void }) {
   const actions = message.answer!.actions;
   const charts = actions.filter((action) => action.kind === 'chart').length;
   const tables = actions.filter((action) => action.kind === 'table').length;
   const formats = actions.filter((action) => action.kind === 'format').length;
+  const pivots = actions.filter(action => action.kind === 'pivot').length;
+  const previewOnly = mode === 'demo' && pivots > 0;
   const cells = actions.reduce((count, action) => count + (action.kind === 'values' || action.kind === 'formulas' ? action.cells.flat().length : 0), 0);
   const chartOnly = charts === actions.length;
   const formatOnly = formats === actions.length;
   return <div className={`proposal ${message.applied ? 'proposal--applied' : ''}`}>
-    <div className="proposal-heading"><span>{chartOnly ? <ChartColumn size={16} /> : formatOnly ? <WandSparkles size={16} /> : <Table2 size={16} />}{message.applied ? 'Applied changes' : message.unconfirmed ? 'Unconfirmed changes' : chartOnly ? 'Chart preview' : formatOnly ? 'Formatting preview' : 'Proposed changes'}</span><span>{[cells ? `${cells} cells` : '', tables ? `${tables} table${tables > 1 ? 's' : ''}` : '', charts ? `${charts} chart${charts > 1 ? 's' : ''}` : '', formats ? `${formats} style${formats > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</span></div>
+    <div className="proposal-heading"><span>{chartOnly ? <ChartColumn size={16} /> : formatOnly ? <WandSparkles size={16} /> : <Table2 size={16} />}{message.applied ? 'Applied changes' : message.unconfirmed ? 'Unconfirmed changes' : chartOnly ? 'Chart preview' : formatOnly ? 'Formatting preview' : 'Proposed changes'}</span><span>{[cells ? `${cells} cells` : '', tables ? `${tables} table${tables > 1 ? 's' : ''}` : '', pivots ? `${pivots} PivotTable${pivots > 1 ? 's' : ''}` : '', charts ? `${charts} chart${charts > 1 ? 's' : ''}` : '', formats ? `${formats} style${formats > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</span></div>
     {actions.map((action, i) => action.kind === 'chart' ? <Suspense key={i} fallback={<p className="chart-loading" role="status">Loading chart preview…</p>}><ChartPreview action={action} snapshot={sourceSnapshot(message.snapshot!, action.range, actions.slice(0, i))} /></Suspense> : <details key={i} open={action.kind !== 'format' || actions.length === 1}>
       <summary>{action.kind === 'format' && action.format.fillColor && <i className="color-chip" aria-hidden="true" style={{ backgroundColor: action.format.fillColor }} />}<span>{action.label}</span><code>{action.range}</code></summary>
-      {action.kind === 'table' ? <p className="proposal-note">{mode === 'excel' ? 'Excel table with headers and column filters.' : 'Table in the sample grid. Excel adds column filters in the workbook.'}</p> : action.kind === 'format' ? <FormatPreview format={action.format} /> : <div className="proposal-table-scroll"><table className="proposal-table"><caption className="sr-only">{action.label}: {action.range}</caption><thead><tr><th scope="col" aria-label="Row" />{action.cells[0].map((_, ci) => <th scope="col" key={ci}>{columnName(parseRange(action.range).startCol + ci)}</th>)}</tr></thead><tbody>{action.cells.slice(0, 30).map((row, ri) => <tr key={ri}><th scope="row">{parseRange(action.range).startRow + ri + 1}</th>{row.map((cell, ci) => <td key={ci} className={typeof cell === 'number' ? 'numeric' : action.kind === 'formulas' ? 'formula-cell' : undefined}>{String(cell)}</td>)}</tr>)}</tbody></table>{action.cells.length > 30 && <p className="truncated-note">Showing 30 of {action.cells.length} rows. Copy the proposal to review all cells.</p>}</div>}
+      {action.kind === 'pivot' ? <div className="format-preview"><dl>
+        <div><dt>Rows</dt><dd>{action.rows.join(', ') || 'None'}</dd></div>
+        {action.columns.length > 0 && <div><dt>Columns</dt><dd>{action.columns.join(', ')}</dd></div>}
+        <div><dt>Values</dt><dd>{action.measures.map(m => `${m.aggregate} of ${m.field}`).join(', ')}</dd></div>
+        <div><dt>Destination</dt><dd>A1 on a new worksheet</dd></div>
+      </dl></div> : action.kind === 'table' ? <p className="proposal-note">{mode === 'excel' ? 'Excel table with headers and column filters.' : 'Table in the sample grid. Excel adds column filters in the workbook.'}</p> : action.kind === 'format' ? <FormatPreview format={action.format} /> : <div className="proposal-table-scroll"><table className="proposal-table"><caption className="sr-only">{action.label}: {action.range}</caption><thead><tr><th scope="col" aria-label="Row" />{action.cells[0].map((_, ci) => <th scope="col" key={ci}>{columnName(parseRange(action.range).startCol + ci)}</th>)}</tr></thead><tbody>{action.cells.slice(0, 30).map((row, ri) => <tr key={ri}><th scope="row">{parseRange(action.range).startRow + ri + 1}</th>{row.map((cell, ci) => <td key={ci} className={typeof cell === 'number' ? 'numeric' : action.kind === 'formulas' ? 'formula-cell' : undefined}>{String(cell)}</td>)}</tr>)}</tbody></table>{action.cells.length > 30 && <p className="truncated-note">Showing 30 of {action.cells.length} rows. Copy the proposal to review all cells.</p>}</div>}
     </details>)}
     {message.reviewNote && !message.applied && <p className="proposal-note">{message.reviewNote}</p>}
-    <div className="proposal-actions"><button className="primary-button" disabled={message.applied || message.unconfirmed || applying || busy} onClick={onApply}>{message.applied ? <CheckCheck size={16} /> : applying ? <LoaderCircle size={16} className="spin" /> : chartOnly ? <ChartColumn size={16} /> : <Check size={16} />}{message.unconfirmed ? 'Check workbook' : message.applied ? chartOnly ? 'Chart created' : 'Applied' : chartOnly ? `Create chart${charts > 1 ? 's' : ''}` : 'Apply changes'}</button><button className="icon-button" aria-label="Copy complete proposal" title="Copy complete proposal" onClick={onCopy}><Copy size={16} /></button></div>
-    <p className="proposal-note">{message.snapshot?.sheetName} · {chartOnly ? `Adds ${charts > 1 ? 'charts' : 'a chart'} without replacing cells` : formatOnly ? 'Changes formatting; preserves values and formulas' : 'Applies the changes shown above'}{mode === 'demo' ? ' in the sample workbook' : ''}.</p>
+    <div className="proposal-actions">{previewOnly ? <span className="pivot-hint">Open the add-in in Excel to create this report.</span> : <button className="primary-button" disabled={message.applied || message.unconfirmed || applying || busy} onClick={onApply}>{message.applied ? <CheckCheck size={16} /> : applying ? <LoaderCircle size={16} className="spin" /> : chartOnly ? <ChartColumn size={16} /> : <Check size={16} />}{message.unconfirmed ? 'Check workbook' : message.applied ? chartOnly ? 'Chart created' : 'Applied' : chartOnly ? `Create chart${charts > 1 ? 's' : ''}` : pivots === 1 && actions.length === 1 ? 'Create PivotTable' : 'Apply changes'}</button>}<button className="icon-button" aria-label="Copy complete proposal" title="Copy complete proposal" onClick={onCopy}><Copy size={16} /></button></div>
+    <p className="proposal-note">{message.snapshot?.sheetName} · {previewOnly ? 'Layout preview only' : chartOnly ? `Adds ${charts > 1 ? 'charts' : 'a chart'} without replacing cells` : formatOnly ? 'Changes formatting; preserves values and formulas' : 'Applies the changes shown above'}{mode === 'demo' ? ' in the sample workbook' : ''}.</p>
   </div>;
 }
 

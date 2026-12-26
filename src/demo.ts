@@ -2,8 +2,13 @@ import { type Action, type Answer, type Selection, columnName, parseRange } from
 import { calculateRange } from '../shared/range-stats';
 
 export function demoAnswer(prompt: string, selection: Selection | null): Answer {
+  if (/\b(?:power\s*query|vba|macros?)\b/i.test(prompt)) return { message: 'Connect Gemini in Settings to draft Power Query M or VBA for your task. You can copy the code into Excel’s editor; the task pane does not run it.', actions: [] };
   if (!selection) return { message: 'Choose Whole sheet or Selection to try the sample workbook. With your own API key, you can also ask general Excel questions in No cells mode.', actions: [] };
   const range = parseRange(selection.address);
+  if (/\bpivot\s*tables?\b/i.test(prompt)) {
+    if (!selection.values[0].includes('Region') || !selection.values[0].includes('Revenue') || range.rows < 2) return { message: 'Choose Whole sheet to preview the local example: revenue by region. Connect Gemini for other layouts.', actions: [] };
+    return { message: 'This local example groups revenue by region. Excel creates the interactive report on a new worksheet.', actions: [{ kind: 'pivot', label: 'Sample revenue by region', range: selection.address, rows: ['Region'], columns: [], measures: [{ field: 'Revenue', aggregate: 'sum' }] }] };
+  }
   if (/compare revenue by region/i.test(prompt)) {
     const headers = selection.values[0];
     const revenue = headers.indexOf('Revenue');
