@@ -26,10 +26,13 @@ const officeStub = `
   const values = ${JSON.stringify(excelSample)};
   window.__selectedAddress = 'A1';
   window.__officeRanges = {};
-  const sheet = { id: 'sheet-1', name: 'Sheet1', load() {}, getRange: (address) => range(address), getUsedRangeOrNullObject: () => range('C4:G14') };
+  window.__tablesCreated = [];
+  const tables = { load() {}, items: [], add(target, headers) { window.__tablesCreated.push([target.address, headers]); } };
+  const sheet = { id: 'sheet-1', name: 'Sheet1', tables, load() {}, getRange: (address) => range(address), getUsedRangeOrNullObject: () => range('C4:G14') };
   function range(address) {
-    return window.__officeRanges[address] ??= { address: 'Sheet1!' + address, cellCount: address === 'C4:G14' ? 55 : 1, isNullObject: false,
-      values: address === 'C4:G14' ? values : [['']], formulas: address === 'C4:G14' ? values : [['']], worksheet: sheet, load() {},
+    const data = address === 'C4:G14' ? values : address === 'BI12:BO23' ? Array.from({length:12}, () => Array(7).fill('')) : [['']];
+    return window.__officeRanges[address] ??= { address: 'Sheet1!' + address, cellCount: data.length*data[0].length, isNullObject: false,
+      values: data, formulas: data, worksheet: sheet, load() {},
       format: { fill: {}, font: {}, autofitColumns() {} } };
   }
   window.Excel = { HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, run: async (callback) => callback({ workbook: {
@@ -69,6 +72,7 @@ try {
   let mockHost = false;
   let serverConfigured = true;
   let configStatus = 200;
+  let failNextChat = false;
   function send(method, params = {}, sessionId = session) {
     return new Promise((resolve, reject) => {
       const messageId = ++id;
@@ -95,7 +99,10 @@ try {
         requests.push(input);
         usedTestKey = Object.entries(message.params.request.headers).some(([name, value]) => name.toLowerCase() === 'x-gemini-key' && value === testKey);
       }
-      const answer = input && /color/i.test(input.prompt) ? {
+      const sampleRows = [Array.from({length:7}, (_,i) => `Column ${i+1}`), ...Array.from({length:11}, (_,r) => Array.from({length:7}, (_,c) => r*7+c+1))];
+      const answer = input?.prompt === 'create a sample data table' ? { message: 'Sample records', actions: [
+        { kind: 'values', range: 'BI12:BO23', label: 'Sample records', cells: sampleRows }, { kind: 'table', range: 'BI12:BO23', label: 'Create table' },
+      ] } : input && /color/i.test(input.prompt) ? {
         message: 'Review the header, body, and total colors. All values and formulas are preserved.',
         actions: input.selection ? [
           { kind: 'format', label: 'Body colors', range: 'C4:G14', format: { fillColor: '#E8F3EC', fontColor: '#173F2D' } },
@@ -106,8 +113,10 @@ try {
         message: 'Here’s the sales data for your selected range. Review the cells below, then apply the changes to your workbook.',
         actions: [{ kind: 'values', label: 'Sales by month and region', range: 'C4:G14', cells: excelSample }],
       };
-      const body = office ? officeStub : JSON.stringify(chat ? answer : { configured: mockHost && serverConfigured, model: 'gemini-3.5-flash-lite' });
-      void send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: url.endsWith('/api/config') ? configStatus : 200, responseHeaders: [{ name: 'Content-Type', value: office ? 'text/javascript' : 'application/json' }], body: Buffer.from(body).toString('base64') }).catch((error) => errors.push(error.message));
+      const failed = chat && failNextChat;
+      if (failed) failNextChat = false;
+      const body = office ? officeStub : JSON.stringify(failed ? {error:'Plan could not finish.'} : chat ? answer : { configured: mockHost && serverConfigured, model: 'gemini-3.5-flash-lite' });
+      void send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: failed ? 502 : url.endsWith('/api/config') ? configStatus : 200, responseHeaders: [{ name: 'Content-Type', value: office ? 'text/javascript' : 'application/json' }], body: Buffer.from(body).toString('base64') }).catch((error) => errors.push(error.message));
     }
   });
   let targetId;
@@ -285,6 +294,24 @@ try {
     await evaluate(`document.querySelector(${JSON.stringify(selector)}).select()`);
     await send('Input.insertText', { text });
   };
+  await reopenExcel();
+  await evaluate('window.__selectedAddress = "BI12:BO23"');
+  await contextMode('selection');
+  await wait('document.querySelector(".context-detail").textContent.includes("BI12:BO23")');
+  assert.equal(await evaluate('document.querySelector(".edit-mode input").checked'), false);
+  await click('.edit-mode input');
+  failNextChat = true;
+  await edit('#prompt', 'create a sample data table');
+  await click('[aria-label="Send message"]');
+  await wait('document.querySelector(".error-banner") && document.querySelector("#prompt").value === "create a sample data table"');
+  assert.equal(await evaluate('document.querySelectorAll(".message--user").length'), 0);
+  await click('[aria-label="Send message"]');
+  await wait('document.querySelector(".proposal .primary-button")?.textContent === "Applied"');
+  assert.equal(await evaluate('document.querySelectorAll(".message--user").length'), 1);
+  assert.deepEqual(requests.at(-1).history, []);
+  assert.deepEqual(await evaluate('window.__tablesCreated'), [['Sheet1!BI12:BO23', true]]);
+  assert.equal(await evaluate('window.__officeRanges["BI12:BO23"].values[11][6]'), 77);
+  console.log('PASS screenshot workflow: restored draft on failure, clean retry, automatic 84-cell write and native table call at BI12:BO23');
   const openSettings = () => click('[aria-label="Settings"]');
   const saveSettings = async () => {
     await click('dialog button[type="submit"]');

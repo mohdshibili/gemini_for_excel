@@ -11,7 +11,8 @@ function host(values: (string | number)[][] = [[5, 10]], address = 'A1:B1') {
   const chart = { title: { text: '', visible: false }, legend: { visible: false }, width: 0, height: 0, setPosition: vi.fn(), series: { getItemAt: vi.fn(() => firstSeries), add: vi.fn(() => nextSeries) } };
   const chartAdd = vi.fn(() => chart);
   const chartRanges = new Map<string, { address: string }>();
-  const sheet = { id: 'sheet-id', name: 'Renamed sales', load: vi.fn(), getUsedRangeOrNullObject: vi.fn(() => original), charts: { add: chartAdd }, getRange: vi.fn((range: string): unknown => {
+  const tables = { load: vi.fn(), items: [] as { getRange: () => { load: () => { address: string } } }[], add: vi.fn() };
+  const sheet = { tables, id: 'sheet-id', name: 'Renamed sales', load: vi.fn(), getUsedRangeOrNullObject: vi.fn(() => original), charts: { add: chartAdd }, getRange: vi.fn((range: string): unknown => {
     if (range === address) return original;
     if (address === 'A1:B1') return target;
     if (!chartRanges.has(range)) chartRanges.set(range, { address: range });
@@ -31,6 +32,21 @@ function host(values: (string | number)[][] = [[5, 10]], address = 'A1:B1') {
 const snapshot: Selection = { sheetId: 'sheet-id', sheetName: 'Sales', address: 'A1:B1', values: [[5, 10]], formulas: [[5, 10]] };
 
 describe('Office.js writes', () => {
+  it('creates a native table over the staged BI12:BO23 values, and checks existing tables before any writes', async () => {
+    const blank = Array.from({ length: 12 }, () => Array<string>(7).fill(''));
+    const mock = host(blank, 'BI12:BO23');
+    const book = new ExcelWorkbook(), before = await book.readSelection();
+    const cells = [['Date', 'Product', 'Region', 'Units', 'Price', 'Revenue', 'Status'], ...blank.slice(1)];
+    const actions = [{ kind: 'values' as const, range: before.address, label: 'Sample rows', cells }, { kind: 'table' as const, range: before.address, label: 'Orders' }];
+    mock.sheet.tables.items.push({ getRange: () => ({ load: () => ({ address: "'Renamed sales'!BN23:BP40" }) }) });
+    await expect(book.apply(actions, before)).rejects.toThrow('overlaps');
+    expect(mock.sheet.tables.add).not.toHaveBeenCalled();
+    expect(mock.original.values).toEqual(blank);
+    mock.sheet.tables.items = [];
+    await book.apply(actions, before);
+    expect(mock.original.values).toEqual(cells);
+    expect(mock.sheet.tables.add).toHaveBeenCalledExactlyOnceWith(mock.original, true);
+  });
   it('uses the pinned worksheet ID, escapes literal formulas and tolerates sheet renaming', async () => {
     const mock = host();
     await new ExcelWorkbook().apply([{ label: 'Literal text', kind: 'values', range: 'A1', cells: [['=not_a_formula']] }], snapshot);

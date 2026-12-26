@@ -1,4 +1,4 @@
-import { type Action, type Cell, type CellFormat, type ChartAction, type Matrix, type Selection, MAX_CELLS, MAX_SHEET_CELLS, columnName, contains, literalCell, parseRange, sameSnapshot, selectionSchema, validateAnswer } from '../shared/contracts';
+import { type Action, type Cell, type CellFormat, type ChartAction, type Matrix, type Selection, MAX_CELLS, MAX_SHEET_CELLS, columnName, contains, intersects, literalCell, parseRange, sameSnapshot, selectionSchema, sourceSnapshot, validateAnswer } from '../shared/contracts';
 
 export interface Workbook {
   mode: 'excel' | 'demo';
@@ -26,6 +26,7 @@ export class DemoWorkbook implements Workbook {
   formulas: Matrix = structuredClone(sampleData);
   address = 'A1:F9';
   charts: { id: string; action: ChartAction; snapshot: Selection }[] = [];
+  tables: string[] = [];
   formats = new Map<string, CellFormat>();
   listeners = new Set<() => void>();
   private changed() { for (const callback of this.listeners) callback(); }
@@ -36,7 +37,7 @@ export class DemoWorkbook implements Workbook {
     this.address = `${columnName(r.startCol)}${r.startRow + 1}${r.rows * r.cols === 1 ? '' : `:${columnName(r.endCol)}${r.endRow + 1}`}`;
     this.changed();
   }
-  reset() { this.data = structuredClone(sampleData); this.formulas = structuredClone(sampleData); this.charts = []; this.formats.clear(); this.address = 'A1:F9'; this.changed(); }
+  reset() { this.data = structuredClone(sampleData); this.formulas = structuredClone(sampleData); this.charts = []; this.tables = []; this.formats.clear(); this.address = 'A1:F9'; this.changed(); }
   private snapshot(address: string): Selection {
     const r = parseRange(address);
     const slice = (matrix: Matrix) => Array.from({ length: r.rows }, (_, row) => Array.from({ length: r.cols }, (_, col) => matrix[row + r.startRow]?.[col + r.startCol] ?? ''));
@@ -59,10 +60,12 @@ export class DemoWorkbook implements Workbook {
     for (const action of actions) {
       const range = parseRange(action.range);
       if (range.endRow >= 20 || range.endCol >= 6) throw new Error('The browser sample supports A1:F20. Open the add-in in Excel for a full-size worksheet.');
+      if (action.kind === 'table' && this.tables.some(table => intersects(parseRange(table), range))) throw new Error('An existing table overlaps this destination. Choose empty cells or update the existing table.');
     }
-    for (const action of actions) {
+    for (const [index, action] of actions.entries()) {
+      if (action.kind === 'table') { this.tables.push(action.range); continue; }
       if (action.kind === 'chart') {
-        this.charts.push({ id: crypto.randomUUID(), action: structuredClone(action), snapshot: structuredClone(snapshot) });
+        this.charts.push({ id: crypto.randomUUID(), action: structuredClone(action), snapshot: sourceSnapshot(snapshot, action.range, actions.slice(0, index)) });
         continue;
       }
       const r = parseRange(action.range);
@@ -170,10 +173,23 @@ export class ExcelWorkbook implements Workbook {
         current = snapshotFromRange(original, sheet);
       }
       if (!sameSnapshot(snapshot, current)) throw new Error('These cells have changed since the proposal. Ask again to use the latest data.');
+      const newTables = actions.filter(action => action.kind === 'table').map(action => parseRange(action.range));
+      if (newTables.length) {
+        sheet.tables.load('items');
+        await context.sync();
+        const existing = sheet.tables.items.map(table => table.getRange().load('address'));
+        if (existing.length) {
+          await context.sync();
+          for (const range of existing) {
+            const bounds = parseRange(range.address.slice(range.address.lastIndexOf('!') + 1));
+            if (newTables.some(table => intersects(bounds, table))) throw new Error('An existing Excel table overlaps this destination. Choose empty cells or update the existing table. No changes were applied.');
+          }
+        }
+      }
       // A sheet-scoped proposal may create data in previously empty cells. Check those
       // targets too, including formulas returning an empty string, before queuing writes.
       const attached = parseRange(snapshot.address);
-      const outside = actions.filter((action) => (action.kind === 'values' || action.kind === 'formulas') && !contains(attached, parseRange(action.range))).map((action) => {
+      const outside = actions.filter((action) => (action.kind === 'values' || action.kind === 'formulas' || action.kind === 'table') && !contains(attached, parseRange(action.range))).map((action) => {
         const target = sheet.getRange(action.range);
         target.load('values,formulas');
         return { target, bounds: parseRange(action.range) };
@@ -189,6 +205,7 @@ export class ExcelWorkbook implements Workbook {
       }
       let chartIndex = 0;
       for (const action of actions) {
+        if (action.kind === 'table') { sheet.tables.add(sheet.getRange(action.range), true); continue; }
         if (action.kind === 'chart') {
           const types = { column: Excel.ChartType.columnClustered, bar: Excel.ChartType.barClustered, line: Excel.ChartType.line, pie: Excel.ChartType.pie };
           const chart = sheet.charts.add(types[action.chartType], sheet.getRange(action.series[0].range), Excel.ChartSeriesBy.columns);
@@ -213,10 +230,12 @@ export class ExcelWorkbook implements Workbook {
         else target.values = action.cells.map((row) => row.map(literalCell));
       }
       try { await context.sync(); }
-      catch { throw new Error('Excel could not finish these changes. Check the target cells and charts before trying again; some changes may have applied, or the sheet may be protected.'); }
+      catch { throw new UnconfirmedWrite('Excel could not confirm all changes. Check the target cells, tables and charts before making a new request; some changes may have applied.'); }
     });
   }
 }
+
+export class UnconfirmedWrite extends Error {}
 
 let connection: Promise<Workbook> | undefined;
 

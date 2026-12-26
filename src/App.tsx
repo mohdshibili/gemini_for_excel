@@ -1,12 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowDownToLine, ArrowRight, ArrowUp, Asterisk, ChartColumn, Check, CheckCheck, ChevronDown, Copy, ExternalLink, FileSpreadsheet, Grid2X2, KeyRound, LoaderCircle, MessageSquarePlus, Monitor, Moon, RotateCcw, Settings2, ShieldCheck, Square, Sun, Table2, WandSparkles, X } from 'lucide-react';
-import { type Answer, type CellFormat, type ContextMode, type Selection, DEFAULT_MODEL, MAX_REQUEST_BYTES, columnName, literalCell, modelIdSchema, parseRange, validateAnswer } from '../shared/contracts';
-import { connectWorkbook, DemoWorkbook, type Workbook } from './workbook';
+import { type Answer, type CellFormat, type ContextMode, type Selection, DEFAULT_MODEL, MAX_REQUEST_BYTES, columnName, literalCell, modelIdSchema, parseRange, sourceSnapshot, validateAnswer } from '../shared/contracts';
+import { connectWorkbook, DemoWorkbook, UnconfirmedWrite, type Workbook } from './workbook';
+import { needsFormulaReview } from './auto-apply';
 import { demoAnswer } from './demo';
 import { useTheme, type ThemePreference } from './theme';
 import { loadConnection, storeConnection, type Connection } from './connection';
 
-type Message = { id: string; role: 'user' | 'assistant'; text: string; answer?: Answer; snapshot?: Selection | null; sample?: boolean; applied?: boolean };
+type Message = { id: string; role: 'user' | 'assistant'; text: string; answer?: Answer; snapshot?: Selection | null; sample?: boolean; applied?: boolean; unconfirmed?: boolean; reviewNote?: string };
 const ChartPreview = lazy(() => import('./ChartPreview'));
 const sheetExamples = ['Summarize this data', 'Create a chart', 'Add colors'];
 const generalExamples = ['When should I use XLOOKUP?', 'Explain absolute cell references'];
@@ -22,6 +23,7 @@ export function App() {
   const [contextMode, setContextMode] = useState<ContextMode>('sheet');
   const [busy, setBusy] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [autoApply, setAutoApply] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [settings, setSettings] = useState(false);
@@ -33,6 +35,7 @@ export function App() {
   const [revision, setRevision] = useState(0);
   const controller = useRef<AbortController | null>(null);
   const requestBusy = useRef(false);
+  const writeBusy = useRef(false);
   const contextReadId = useRef(0);
   const conversation = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -82,12 +85,13 @@ export function App() {
   async function send(event?: FormEvent, supplied?: string) {
     event?.preventDefault();
     const text = (supplied ?? prompt).trim();
-    if (!text || !workbook || requestBusy.current || applying || !configReady) return;
+    if (!text || !workbook || requestBusy.current || writeBusy.current || !configReady) return;
     if (!hasKey && workbook.mode === 'excel') { setSettings(true); setError('Connect your Gemini API key to start.'); return; }
     requestBusy.current = true;
     setBusy(true); setError('');
     let snapshot: Selection | null = null;
     const abort = new AbortController();
+    const userId = crypto.randomUUID();
     controller.current = abort;
     try {
       if (contextMode !== 'none') {
@@ -95,13 +99,14 @@ export function App() {
         ++contextReadId.current;
         setSelection(snapshot); setSelectionError('');
       }
-      const userMessage: Message = { id: crypto.randomUUID(), role: 'user', text, snapshot };
+      abort.signal.throwIfAborted();
+      const userMessage: Message = { id: userId, role: 'user', text, snapshot };
       setMessages((current) => [...current, userMessage]);
       setPrompt('');
       let answer: Answer;
       if (sample) answer = validateAnswer(demoAnswer(text, snapshot), snapshot);
       else {
-        const payload = JSON.stringify({ prompt: text, model, selection: snapshot, history: messages.slice(-12).map((m) => ({ role: m.role, text: m.text + (m.applied ? '\n[Changes were applied by the user.]' : '') })) });
+        const payload = JSON.stringify({ prompt: text, model, selection: snapshot, history: messages.slice(-12).map((m) => ({ role: m.role, text: m.text.slice(0, 15930) + (m.applied ? '\n[Changes applied to the worksheet.]' : m.unconfirmed ? '\n[Excel could not confirm these changes.]' : '') })) });
         if (new TextEncoder().encode(payload).byteLength > MAX_REQUEST_BYTES) throw new Error('The sheet data and chat exceed 2 MB. Choose Selection to share fewer cells, or start a new conversation.');
         const response = await fetch('/api/chat', {
           method: 'POST', signal: abort.signal,
@@ -112,23 +117,32 @@ export function App() {
         if (!response.ok) throw new Error(body.error || 'The request failed. Please try again.');
         answer = validateAnswer(body, snapshot);
       }
-      if (!abort.signal.aborted) setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'assistant', text: answer.message, answer, snapshot, sample }]);
+      abort.signal.throwIfAborted();
+      const reply: Message = { id: crypto.randomUUID(), role: 'assistant', text: answer.message, answer, snapshot, sample };
+      if (autoApply && snapshot && needsFormulaReview(answer.actions, snapshot)) reply.reviewNote = 'Review required: this plan uses a formula outside Auto-apply’s local arithmetic and aggregate functions.';
+      setMessages((current) => [...current, reply]);
+      if (autoApply && snapshot && answer.actions.length && !reply.reviewNote) await apply(reply);
     } catch (e) {
+      setMessages(current => current.filter(message => message.id !== userId));
+      setPrompt(text);
       if (abort.signal.aborted) setNotice('Request stopped.');
-      else { setError(errorText(e)); setPrompt(text); }
+      else setError(errorText(e));
     } finally { setBusy(false); requestBusy.current = false; controller.current = null; }
   }
 
   async function apply(message: Message) {
-    if (!workbook || !message.snapshot || !message.answer || applying) return;
+    if (!workbook || !message.snapshot || !message.answer || message.applied || message.unconfirmed || writeBusy.current) return;
+    writeBusy.current = true;
     setApplying(true); setError('');
     try {
       await workbook.apply(message.answer.actions, message.snapshot);
       setMessages((current) => current.map((m) => m.id === message.id ? { ...m, applied: true } : m));
       setNotice(workbook.mode === 'demo' ? 'Changes applied to the sample workbook.' : 'Changes applied to your workbook.');
       await refreshSelection();
-    } catch (e) { setError(errorText(e)); }
-    finally { setApplying(false); }
+    } catch (e) {
+      if (e instanceof UnconfirmedWrite) setMessages(current => current.map(m => m.id === message.id ? { ...m, unconfirmed: true } : m));
+      setError(errorText(e));
+    } finally { writeBusy.current = false; setApplying(false); }
   }
 
   const newChat = () => { if (busy || applying) return; setMessages([]); setError(''); setPrompt(''); input.current?.focus(); };
@@ -175,19 +189,20 @@ export function App() {
             <p className="message-text">{message.text}</p>
             {!!message.answer?.actions.length && <Proposal message={message} mode={workbook.mode} applying={applying} busy={busy} onApply={() => { void apply(message); }} onCopy={() => { void copy(JSON.stringify(message.answer?.actions, null, 2)); }} />}
           </article>)}</div>
-          {busy && <div className="thinking" role="status"><Asterisk size={18} className="spin" /><span>{contextMode === 'sheet' ? 'Working with your sheet…' : contextMode === 'selection' ? 'Working with your selection…' : 'Thinking…'}</span></div>}
+          {busy && <div className="thinking" role="status"><Asterisk size={18} className="spin" /><span>{applying ? 'Applying worksheet changes…' : contextMode === 'sheet' ? 'Working with your sheet…' : contextMode === 'selection' ? 'Working with your selection…' : 'Thinking…'}</span></div>}
         </div>
         <div className="composer-area">
           {(error || selectionError) && <div className="error-banner" role="alert"><span>{error || selectionError}</span><button aria-label="Dismiss error" className="icon-button" onClick={() => { setError(''); setSelectionError(''); }}><X size={16} /></button></div>}
           <form className="composer" onSubmit={send}>
             <label className="sr-only" htmlFor="prompt">Ask Gemini about your spreadsheet</label>
-            <textarea ref={input} id="prompt" value={prompt} maxLength={8000} rows={2} placeholder="Ask Gemini…" onChange={(e) => setPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
+            <textarea ref={input} id="prompt" value={prompt} readOnly={busy} maxLength={8000} rows={2} placeholder="Ask Gemini…" onChange={(e) => setPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
             <div className="composer-bottom">
               <div className="context-picker"><Grid2X2 size={13} /><select id="context-mode" aria-label="Cells to share with Gemini" value={contextMode} disabled={busy || applying} onChange={(e) => setContextMode(e.target.value as ContextMode)}><option value="sheet">Whole sheet</option><option value="selection">Selection</option><option value="none">No cells</option></select><ChevronDown size={12} /></div>
               <span className="context-detail" title={selection ? `${selection.sheetName}!${selection.address} · ${selection.values.length * selection.values[0].length} cells` : undefined}>{contextMode === 'none' ? '' : selection ? `${selection.sheetName}!${selection.address}` : selectionError ? 'Unavailable' : 'Reading sheet…'}</span>
-              {busy ? <button type="button" className="send-button" aria-label="Stop request" onClick={() => controller.current?.abort()}><Square size={14} fill="currentColor" /></button> : <button className="send-button" aria-label="Send message" title="Send message (Enter)" type="submit" disabled={!prompt.trim() || !configReady || applying}><ArrowUp size={18} /></button>}
+              {busy && !applying ? <button type="button" className="send-button" aria-label="Stop request" onClick={() => controller.current?.abort()}><Square size={14} fill="currentColor" /></button> : <button className="send-button" aria-label="Send message" title="Send message (Enter)" type="submit" disabled={!prompt.trim() || !configReady || applying}><ArrowUp size={18} /></button>}
             </div>
           </form>
+          {contextMode !== 'none' && <label className="edit-mode"><input type="checkbox" checked={autoApply} disabled={busy || applying} onChange={e => setAutoApply(e.target.checked)} />Auto-apply edits <span>{autoApply ? 'On · can replace cell contents' : 'Off · review before writing'}</span></label>}
           <p className="composer-footnote">{sample ? <>Local demo · <button disabled={!configReady} onClick={() => setSettings(true)}>Connect Gemini</button></> : contextMode === 'sheet' ? 'Shares used cells and chat with Gemini.' : contextMode === 'selection' ? 'Shares selected cells and chat with Gemini.' : 'Shares chat only. No cells are sent.'}</p>
         </div>
       </aside>
@@ -201,17 +216,19 @@ export function App() {
 function Proposal({ message, mode, applying, busy, onApply, onCopy }: { message: Message; mode: Workbook['mode']; applying: boolean; busy: boolean; onApply: () => void; onCopy: () => void }) {
   const actions = message.answer!.actions;
   const charts = actions.filter((action) => action.kind === 'chart').length;
+  const tables = actions.filter((action) => action.kind === 'table').length;
   const formats = actions.filter((action) => action.kind === 'format').length;
   const cells = actions.reduce((count, action) => count + (action.kind === 'values' || action.kind === 'formulas' ? action.cells.flat().length : 0), 0);
   const chartOnly = charts === actions.length;
   const formatOnly = formats === actions.length;
   return <div className={`proposal ${message.applied ? 'proposal--applied' : ''}`}>
-    <div className="proposal-heading"><span>{chartOnly ? <ChartColumn size={16} /> : formatOnly ? <WandSparkles size={16} /> : <Table2 size={16} />}{chartOnly ? 'Chart preview' : formatOnly ? 'Formatting preview' : 'Proposed changes'}</span><span>{[cells ? `${cells} cells` : '', charts ? `${charts} chart${charts > 1 ? 's' : ''}` : '', formats ? `${formats} style${formats > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</span></div>
-    {actions.map((action, i) => action.kind === 'chart' ? <Suspense key={i} fallback={<p className="chart-loading" role="status">Loading chart preview…</p>}><ChartPreview action={action} snapshot={message.snapshot!} /></Suspense> : <details key={i} open={action.kind !== 'format' || actions.length === 1}>
+    <div className="proposal-heading"><span>{chartOnly ? <ChartColumn size={16} /> : formatOnly ? <WandSparkles size={16} /> : <Table2 size={16} />}{message.applied ? 'Applied changes' : message.unconfirmed ? 'Unconfirmed changes' : chartOnly ? 'Chart preview' : formatOnly ? 'Formatting preview' : 'Proposed changes'}</span><span>{[cells ? `${cells} cells` : '', tables ? `${tables} table${tables > 1 ? 's' : ''}` : '', charts ? `${charts} chart${charts > 1 ? 's' : ''}` : '', formats ? `${formats} style${formats > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</span></div>
+    {actions.map((action, i) => action.kind === 'chart' ? <Suspense key={i} fallback={<p className="chart-loading" role="status">Loading chart preview…</p>}><ChartPreview action={action} snapshot={sourceSnapshot(message.snapshot!, action.range, actions.slice(0, i))} /></Suspense> : <details key={i} open={action.kind !== 'format' || actions.length === 1}>
       <summary>{action.kind === 'format' && action.format.fillColor && <i className="color-chip" aria-hidden="true" style={{ backgroundColor: action.format.fillColor }} />}<span>{action.label}</span><code>{action.range}</code></summary>
-      {action.kind === 'format' ? <FormatPreview format={action.format} /> : <div className="proposal-table-scroll"><table className="proposal-table"><caption className="sr-only">{action.label}: {action.range}</caption><thead><tr><th scope="col" aria-label="Row" />{action.cells[0].map((_, ci) => <th scope="col" key={ci}>{columnName(parseRange(action.range).startCol + ci)}</th>)}</tr></thead><tbody>{action.cells.slice(0, 30).map((row, ri) => <tr key={ri}><th scope="row">{parseRange(action.range).startRow + ri + 1}</th>{row.map((cell, ci) => <td key={ci} className={typeof cell === 'number' ? 'numeric' : action.kind === 'formulas' ? 'formula-cell' : undefined}>{String(cell)}</td>)}</tr>)}</tbody></table>{action.cells.length > 30 && <p className="truncated-note">Showing 30 of {action.cells.length} rows. Copy the proposal to review all cells.</p>}</div>}
+      {action.kind === 'table' ? <p className="proposal-note">{mode === 'excel' ? 'Excel table with headers and column filters.' : 'Table in the sample grid. Excel adds column filters in the workbook.'}</p> : action.kind === 'format' ? <FormatPreview format={action.format} /> : <div className="proposal-table-scroll"><table className="proposal-table"><caption className="sr-only">{action.label}: {action.range}</caption><thead><tr><th scope="col" aria-label="Row" />{action.cells[0].map((_, ci) => <th scope="col" key={ci}>{columnName(parseRange(action.range).startCol + ci)}</th>)}</tr></thead><tbody>{action.cells.slice(0, 30).map((row, ri) => <tr key={ri}><th scope="row">{parseRange(action.range).startRow + ri + 1}</th>{row.map((cell, ci) => <td key={ci} className={typeof cell === 'number' ? 'numeric' : action.kind === 'formulas' ? 'formula-cell' : undefined}>{String(cell)}</td>)}</tr>)}</tbody></table>{action.cells.length > 30 && <p className="truncated-note">Showing 30 of {action.cells.length} rows. Copy the proposal to review all cells.</p>}</div>}
     </details>)}
-    <div className="proposal-actions"><button className="primary-button" disabled={message.applied || applying || busy} onClick={onApply}>{message.applied ? <CheckCheck size={16} /> : applying ? <LoaderCircle size={16} className="spin" /> : chartOnly ? <ChartColumn size={16} /> : <Check size={16} />}{message.applied ? chartOnly ? 'Chart created' : 'Applied' : chartOnly ? `Create chart${charts > 1 ? 's' : ''}` : 'Apply changes'}</button><button className="icon-button" aria-label="Copy complete proposal" title="Copy complete proposal" onClick={onCopy}><Copy size={16} /></button></div>
+    {message.reviewNote && !message.applied && <p className="proposal-note">{message.reviewNote}</p>}
+    <div className="proposal-actions"><button className="primary-button" disabled={message.applied || message.unconfirmed || applying || busy} onClick={onApply}>{message.applied ? <CheckCheck size={16} /> : applying ? <LoaderCircle size={16} className="spin" /> : chartOnly ? <ChartColumn size={16} /> : <Check size={16} />}{message.unconfirmed ? 'Check workbook' : message.applied ? chartOnly ? 'Chart created' : 'Applied' : chartOnly ? `Create chart${charts > 1 ? 's' : ''}` : 'Apply changes'}</button><button className="icon-button" aria-label="Copy complete proposal" title="Copy complete proposal" onClick={onCopy}><Copy size={16} /></button></div>
     <p className="proposal-note">{message.snapshot?.sheetName} · {chartOnly ? `Adds ${charts > 1 ? 'charts' : 'a chart'} without replacing cells` : formatOnly ? 'Changes formatting; preserves values and formulas' : 'Applies the changes shown above'}{mode === 'demo' ? ' in the sample workbook' : ''}.</p>
   </div>;
 }
@@ -251,7 +268,7 @@ function WorkbookPreview({ workbook, revision, onError, onReset, onHelp }: { wor
         const edges = selected ? `${row === r.startRow ? ' top-edge' : ''}${row === r.endRow ? ' bottom-edge' : ''}${col === r.startCol ? ' left-edge' : ''}${col === r.endCol ? ' right-edge' : ''}` : '';
         return <td key={col} className={`${row === 0 ? 'data-header ' : ''}${selected ? 'selected ' : ''}${typeof value === 'number' ? 'numeric ' : ''}${edges}`}><button style={cellStyle(format)} aria-label={`${columnName(col)}${row + 1}: ${value === '' ? 'empty' : value}`} onClick={(e) => select(row, col, e.shiftKey)} onKeyDown={(e) => { const delta: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }; const move = delta[e.key]; if (!move) return; e.preventDefault(); const nextRow = Math.max(0, Math.min(19, row + move[0])); const nextCol = Math.max(0, Math.min(5, col + move[1])); select(nextRow, nextCol, e.shiftKey); const table = e.currentTarget.closest('table'); (table?.rows[nextRow + 1]?.cells[nextCol + 1]?.firstElementChild as HTMLButtonElement | null)?.focus(); }}>{typeof value === 'number' ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(value)}</button></td>;
       })}</tr>)}</tbody></table></div><div className="sheet-bottom"><span className="sheet-tab"><Table2 size={14} />Sales</span><span>{r.rows * r.cols} cells selected</span></div>
-    </div><div className="workbook-caption"><button className="text-button" onClick={() => workbook.select('A1:F9')}>Select sample data</button><button className="text-button" onClick={onHelp}>Open in Excel <ExternalLink size={13} /></button></div>
+    </div>{workbook.tables.length > 0 && <p className="chart-source">Tables in Sales: {workbook.tables.join(' · ')}</p>}<div className="workbook-caption"><button className="text-button" onClick={() => workbook.select('A1:F9')}>Select sample data</button><button className="text-button" onClick={onHelp}>Open in Excel <ExternalLink size={13} /></button></div>
     {!!workbook.charts.length && <section className="workbook-charts" aria-label="Created charts"><h3>Workbook charts <span>{workbook.charts.length}</span></h3>{workbook.charts.map((chart) => <div className="workbook-chart" key={chart.id}><Suspense fallback={<p className="chart-loading" role="status">Loading chart…</p>}><ChartPreview action={chart.action} snapshot={chart.snapshot} /></Suspense></div>)}<p className="chart-source">Sample charts capture the data when created. Charts created in Excel stay linked to their source cells.</p></section>}
   </section>;
 }

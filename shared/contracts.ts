@@ -101,7 +101,8 @@ export type CellFormat = z.infer<typeof cellFormatSchema>;
 export const formatActionSchema = z.object({
   kind: z.literal('format'), label: z.string().min(1).max(160), range: sheetRangeSchema, format: cellFormatSchema,
 });
-export const actionSchema = z.union([cellActionSchema, chartActionSchema, formatActionSchema]);
+const tableActionSchema = z.object({ kind: z.literal('table'), label: z.string().min(1).max(160), range: rangeSchema });
+export const actionSchema = z.union([cellActionSchema, chartActionSchema, formatActionSchema, tableActionSchema]);
 export type Action = z.infer<typeof actionSchema>;
 export const answerSchema = z.object({ message: z.string().min(1).max(16000), actions: z.array(actionSchema).max(8) });
 export type Answer = z.infer<typeof answerSchema>;
@@ -118,7 +119,39 @@ export function contains(outer: ReturnType<typeof parseRange>, inner: ReturnType
   return inner.startRow >= outer.startRow && inner.endRow <= outer.endRow && inner.startCol >= outer.startCol && inner.endCol <= outer.endCol;
 }
 
-// Read chart data exclusively from the pinned selection, never model-invented values.
+// Materialize only the object's source rectangle, even if it is far from the original data.
+// Values already staged in this plan are available; Excel has not calculated new formulas yet.
+export function sourceSnapshot(snapshot: Selection, address: string, previous: Action[]): Selection {
+  const source = parseRange(address);
+  const original = parseRange(snapshot.address);
+  const writes = previous.flatMap(action => action.kind === 'values' || action.kind === 'formulas' ? [{ action, bounds: parseRange(action.range) }] : []);
+  const values: Matrix = [], formulas: Matrix = [];
+  for (let row = source.startRow; row <= source.endRow; row++) {
+    const valueRow: Cell[] = [], formulaRow: Cell[] = [];
+    for (let col = source.startCol; col <= source.endCol; col++) {
+      const write = writes.find(({ bounds }) => row >= bounds.startRow && row <= bounds.endRow && col >= bounds.startCol && col <= bounds.endCol);
+      if (write) {
+        const cell = write.action.cells[row - write.bounds.startRow][col - write.bounds.startCol];
+        valueRow.push(write.action.kind === 'values' ? cell : ''); formulaRow.push(cell);
+      } else {
+        if (row < original.startRow || row > original.endRow || col < original.startCol || col > original.endCol) throw new Error('The source must be inside the attached data or populated by an earlier write in this plan.');
+        const value = snapshot.values[row - original.startRow][col - original.startCol];
+        const formula = snapshot.formulas[row - original.startRow][col - original.startCol];
+        // Without an Excel calculation engine we cannot predict indirect dependencies.
+        const needsRecalc = writes.length > 0 && typeof formula === 'string' && formula.startsWith('=') && formula !== value;
+        valueRow.push(needsRecalc ? '' : value);
+        formulaRow.push(formula);
+      }
+    }
+    values.push(valueRow); formulas.push(formulaRow);
+  }
+  return { ...snapshot, address, values, formulas };
+}
+
+export function intersects(a: ReturnType<typeof parseRange>, b: ReturnType<typeof parseRange>) {
+  return a.startRow <= b.endRow && a.endRow >= b.startRow && a.startCol <= b.endCol && a.endCol >= b.startCol;
+}
+
 export function chartData(action: ChartAction, selection: Selection) {
   const source = parseRange(action.range);
   const selected = parseRange(selection.address);
@@ -134,12 +167,15 @@ export function chartData(action: ChartAction, selection: Selection) {
   const read = (row: number, col: number) => selection.values[row - selected.startRow][col - selected.startCol];
   const rows = Array.from({ length: categories.rows }, (_, index) => {
     const row = categories.startRow + index;
+    const category = read(row, categories.startCol);
+    const formula = selection.formulas[row - selected.startRow][categories.startCol - selected.startCol];
+    if (category === '' && typeof formula === 'string' && formula.startsWith('=')) throw new Error('Chart labels must have known values. Apply formulas and let Excel calculate them before charting.');
     const values = ranges.map((range) => {
       const value = read(row, range.startCol);
       if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Chart series must contain numbers only. Exclude headers, blanks, and error cells.');
       return value;
     });
-    return { category: String(read(row, categories.startCol)), values };
+    return { category: String(category), values };
   });
   if (action.chartType === 'pie' && (action.series.length !== 1 || rows.some((row) => row.values[0] < 0) || !rows.some((row) => row.values[0] > 0))) {
     throw new Error('A pie chart needs one nonnegative series with at least one positive value.');
@@ -151,28 +187,33 @@ export function validateAnswer(input: unknown, selection: Selection | null): Ans
   const answer = answerSchema.parse(input);
   if (answer.actions.length && !selection) throw new Error('Gemini proposed changes without an attached selection or sheet. Choose Whole sheet or Selection and try again.');
   const occupied = new Set<string>();
-  for (const action of answer.actions) {
+  const objectRanges: ReturnType<typeof parseRange>[] = [];
+  const tableRanges: ReturnType<typeof parseRange>[] = [];
+  for (const [index, action] of answer.actions.entries()) {
     const r = parseRange(action.range);
     const s = parseRange(selection!.address);
     if (selection!.scope !== 'sheet' && !contains(s, r)) {
       throw new Error('Gemini proposed changes outside the attached range. Choose Whole sheet or select the intended cells and try again.');
     }
-    if (action.kind === 'chart') { chartData(action, selection!); continue; }
+    if (action.kind === 'chart' || action.kind === 'table') {
+      const source = sourceSnapshot(selection!, action.range, answer.actions.slice(0, index));
+      if (action.kind === 'chart') chartData(action, source);
+      else {
+        const headers = source.values[0];
+        if (r.rows < 2 || headers.some((cell) => typeof cell !== 'string' || !cell.trim() || cell.length > 255) || new Set(headers.map(cell => String(cell).trim().toLowerCase())).size !== r.cols) throw new Error('An Excel table needs unique text headers and at least one data row. Write its headers and rows before creating the table.');
+        if (tableRanges.some(other => intersects(r, other))) throw new Error('Excel tables cannot overlap.');
+        tableRanges.push(r);
+      }
+      objectRanges.push(r);
+      continue;
+    }
     // Formatting can overlap other formatting or data edits; it never changes cell contents.
     if (action.kind === 'format') continue;
+    if (objectRanges.some(other => intersects(r, other))) throw new Error('Write source cells first, before creating a table or chart from them.');
     for (let row = r.startRow; row <= r.endRow; row++) for (let col = r.startCol; col <= r.endCol; col++) {
       const key = `${row}:${col}`;
       if (occupied.has(key)) throw new Error('Gemini proposed overlapping changes. Please try again.');
       occupied.add(key);
-    }
-  }
-  // Chart previews represent the snapshot. Avoid editing their sources in the same batch.
-  for (const action of answer.actions) if (action.kind === 'chart') {
-    for (const address of [action.categories, ...action.series.map((series) => series.range)]) {
-      const r = parseRange(address);
-      for (let row = r.startRow; row <= r.endRow; row++) {
-        if (occupied.has(`${row}:${r.startCol}`)) throw new Error('Apply changes to chart source cells first, then request the chart.');
-      }
     }
   }
   return answer;
