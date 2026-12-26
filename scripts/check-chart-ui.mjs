@@ -1,4 +1,4 @@
-// An isolated, key-free Chrome smoke test for chart creation and reply sizing.
+// Isolated, key-free Chrome checks for charts, themes, and Excel-sized panes.
 // Run with the local dev server running: node scripts/check-chart-ui.mjs
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -8,6 +8,26 @@ import path from 'node:path';
 import os from 'node:os';
 
 const root = path.resolve('.taste-skill');
+const excelSample = [
+  ['Month', 'Region', 'Product', 'Units', 'Revenue'],
+  ['Jan', 'North', 'Widgets', 120, 2400], ['Feb', 'North', 'Widgets', 150, 3000],
+  ['Mar', 'North', 'Widgets', 130, 2600], ['Jan', 'South', 'Gadgets', 200, 5000],
+  ['Feb', 'South', 'Gadgets', 180, 4500], ['Mar', 'South', 'Gadgets', 220, 5500],
+  ['Jan', 'East', 'Gizmos', 90, 1800], ['Feb', 'East', 'Gizmos', 110, 2200],
+  ['Mar', 'East', 'Gizmos', 100, 2000], ['Total', '', '', 1300, 29000],
+];
+// Mock only the Office host and API boundary; run the real app and Excel adapter.
+const officeStub = `
+  window.__officeMockTheme = { isDarkTheme: true, bodyBackgroundColor: '#181818' };
+  window.Office = { HostType: { Excel: 'Excel' }, EventType: { DocumentSelectionChanged: 'selection' },
+    onReady: (callback) => callback({ host: 'Excel' }),
+    context: { get officeTheme() { return window.__officeMockTheme; }, requirements: { isSetSupported: () => true },
+      document: { addHandlerAsync() {}, removeHandlerAsync() {} } } };
+  const values = ${JSON.stringify(excelSample)};
+  const sheet = { id: 'sheet-1', name: 'Sheet1', load() {} };
+  const range = { address: 'Sheet1!C4:G14', cellCount: 55, values, formulas: values, worksheet: sheet, load() {} };
+  window.Excel = { run: async (callback) => callback({ workbook: { getSelectedRange: () => range }, sync: async () => {} }) };
+`;
 await fs.mkdir(root, { recursive: true });
 const candidates = [process.env.CHROME_PATH, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
 let chromePath;
@@ -52,15 +72,23 @@ try {
     }
     if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
     if (message.method === 'Fetch.requestPaused') {
-      // Even a server with a real key remains in local sample mode for this test.
-      void send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(JSON.stringify({ configured: false, model: 'gemini-helium' })).toString('base64') }).catch((error) => errors.push(error.message));
+      // Intercept every Gemini-bound request, including the mock Office host.
+      const url = message.params.request.url;
+      const office = url.includes('appsforoffice.microsoft.com');
+      const chat = url.endsWith('/api/chat');
+      const body = office ? officeStub : JSON.stringify(chat ? {
+        message: 'Here’s the sales data for your selected range. Review the cells below, then apply the changes to your workbook.',
+        actions: [{ kind: 'values', label: 'Sales by month and region', range: 'C4:G14', cells: excelSample }],
+      } : { configured: url.includes('config') && Boolean(mockHost), model: 'gemini-3.5-flash-lite' });
+      void send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: office ? 'text/javascript' : 'application/json' }], body: Buffer.from(body).toString('base64') }).catch((error) => errors.push(error.message));
     }
   });
   const target = await send('Target.createTarget', { url: 'about:blank' });
   session = (await send('Target.attachToTarget', { targetId: target.targetId, flatten: true })).sessionId;
   await send('Page.enable');
   await send('Runtime.enable');
-  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/config' }] });
+  let mockHost = false;
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }, { urlPattern: 'https://appsforoffice.microsoft.com/*' }] });
   const evaluate = async (expression) => {
     const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
@@ -68,6 +96,13 @@ try {
   };
   const wait = (condition) => evaluate(`new Promise((resolve, reject) => { const end = Date.now() + 15000; function check() { if (${condition}) return resolve(true); if (Date.now() > end) return reject(new Error('Condition timed out: ' + ${JSON.stringify(condition)})); requestAnimationFrame(check); } check(); })`);
   const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const capture = async (name) => {
+    await evaluate('document.fonts.ready');
+    const screenshot = await send('Page.captureScreenshot', { format: 'png' });
+    await fs.writeFile(path.join(root, `${name}.png`), Buffer.from(screenshot.data, 'base64'));
+  };
+  const mediaTheme = (value) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
+  const hasTheme = (value) => wait(`document.documentElement.dataset.theme === ${JSON.stringify(value)}`);
   const submit = async (text) => {
     await evaluate('document.querySelector("#prompt").focus()');
     await send('Input.insertText', { text });
@@ -78,6 +113,26 @@ try {
     await send('Emulation.setDeviceMetricsOverride', { width, height: width === 1440 ? 1000 : 844, deviceScaleFactor: 1, mobile: false });
     await send('Page.navigate', { url: process.env.CHECK_URL || 'http://localhost:3000' });
     await wait('document.querySelector(".starter:not(:disabled)") && document.querySelector(".attach-label input")');
+    await mediaTheme('light');
+    await click('[aria-label="Settings"]');
+    await click('input[name="appearance"][value="light"]');
+    await hasTheme('light');
+    await click('[aria-label="Close dialog"]');
+    await capture(`theme-light-${width}`);
+    await click('[aria-label="Switch to dark theme"]');
+    await hasTheme('dark');
+    await send('Page.reload');
+    await wait('document.querySelector(".starter:not(:disabled)")');
+    await hasTheme('dark');
+    await capture(`theme-dark-${width}`);
+    await click('[aria-label="Settings"]');
+    await capture(`theme-settings-${width}`);
+    await click('input[name="appearance"][value="system"]');
+    await hasTheme('light');
+    await mediaTheme('dark');
+    await hasTheme('dark');
+    await click('[aria-label="Close dialog"]');
+    console.log(`PASS ${width}px themes: manual toggle, persistence, Auto, live system changes, settings`);
     await click('.attach-label input');
     await submit('Create a chart');
     assert.equal(await evaluate('document.querySelectorAll(".proposal").length'), 0, 'Detached cells must not produce a chart');
@@ -103,6 +158,48 @@ try {
       await click('[aria-label="New conversation"]');
     }
   }
+
+  // Match the real task pane, including a dark Excel host on a light OS.
+  mockHost = true;
+  await mediaTheme('light');
+  for (const width of [600, 390, 320]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await evaluate('localStorage.removeItem("gemini-excel-theme")');
+    await send('Page.navigate', { url: `${process.env.CHECK_URL || 'http://localhost:3000'}/?host=excel` });
+    await wait('document.querySelector(".excel-host .starter:not(:disabled)")');
+    await hasTheme('dark');
+    await capture(`excel-dark-welcome-${width}`);
+    await submit('Create a monthly sales table');
+    await wait('document.querySelector(".proposal-table thead")');
+    assert.equal(await evaluate('document.querySelector(".proposal-table thead").textContent'), 'CDEFG');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'No page overflow');
+    assert.equal(await evaluate('document.querySelector(".assistant").scrollWidth <= innerWidth'), true, 'No pane overflow');
+    assert.equal(await evaluate('document.querySelector(".composer").getBoundingClientRect().bottom < innerHeight'), true, 'Composer remains visible');
+    await evaluate('document.querySelector(".chat-scroll").scrollTop = 0');
+    await capture(`excel-dark-proposal-${width}`);
+    await click('[aria-label="Switch to light theme"]');
+    await hasTheme('light');
+    await capture(`excel-light-proposal-${width}`);
+    await click('[aria-label="Settings"]');
+    await click('input[name="appearance"][value="system"]');
+    await hasTheme('dark');
+    await click('[aria-label="Close dialog"]');
+    // Legacy theme colors and unsupported Office theme hosts use sensible fallbacks.
+    await evaluate('window.__officeMockTheme = { bodyBackgroundColor: "#ffffff" }; window.dispatchEvent(new Event("focus"))');
+    await hasTheme('light');
+    await evaluate('window.__officeMockTheme = { bodyBackgroundColor: "#222222" }; window.dispatchEvent(new Event("focus"))');
+    await hasTheme('dark');
+    await evaluate('window.__officeMockTheme = undefined; window.dispatchEvent(new Event("focus"))');
+    await hasTheme('light');
+    console.log(`PASS ${width}px Excel mock: Office dark theme, legacy colors, system fallback, table headers, composer and overflow`);
+  }
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `Storage.prototype.getItem = Storage.prototype.setItem = () => { throw new DOMException('Blocked', 'SecurityError'); };` });
+  await send('Page.reload');
+  await wait('document.querySelector(".excel-host .starter:not(:disabled)")');
+  await hasTheme('dark');
+  await click('[aria-label="Switch to light theme"]');
+  await hasTheme('light');
+  console.log('PASS storage unavailable: app loads and manual theme still works');
   assert.deepEqual(errors, [], 'No uncaught browser exceptions');
   await send('Browser.close');
 } finally {

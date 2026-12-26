@@ -4,6 +4,10 @@ A working Excel task-pane add-in with a React/TypeScript interface, an Office.js
 
 The browser preview includes an interactive sample workbook and clearly labeled local sample responses. Connecting a Gemini key enables real responses in either the browser preview or Excel.
 
+## Appearance
+
+Use the **sun / moon button** at the top of the assistant to switch between light and dark. **Settings → Appearance** also offers **Auto**, which follows Excel's theme when supported and otherwise your system. The theme choice is saved on this device; API keys and conversations stay in memory. Chat, change previews, charts, and settings all follow the selected theme.
+
 ## Start locally
 
 Requires **Node.js 22.12+** and npm.
@@ -92,7 +96,7 @@ Once deployed, download **`https://YOUR-PROJECT.pages.dev/manifest.xml`** and up
 | `npm run build` | Type-check and build the frontend |
 | `npm start` | Serve the built frontend and Gemini API proxy |
 | `npm test` | Range, proposal, stale-write, proxy, and mocked Gemini tests |
-| `node scripts/check-chart-ui.mjs` | Headless chart and reply-layout smoke test (requires the dev server and Chrome/Edge; optional `CHROME_PATH`) |
+| `node scripts/check-chart-ui.mjs` | Headless theme, chart, and task-pane smoke checks (requires the dev server and Chrome/Edge; optional `CHROME_PATH`) |
 | `npm run validate:manifest` | Validate the Office XML manifest |
 | `npm run certs` | Install/trust the localhost HTTPS certificate |
 | `npm run sideload` | Sideload into desktop Excel on Windows |
@@ -108,6 +112,7 @@ Once deployed, download **`https://YOUR-PROJECT.pages.dev/manifest.xml`** and up
 ```text
 src/App.tsx            Sidebar chat, settings, proposal review, sample workbook UI
 src/ChartPreview.tsx   Lazy-loaded chart previews and accessible source-data tables
+src/theme.ts          Persisted appearance choice, Office/system detection, and theme hook
 src/workbook.ts        Office.js and browser workbook adapters
 src/demo.ts            Explicit local sample responses
 shared/contracts.ts   Request/response validation, range bounds, literal escaping

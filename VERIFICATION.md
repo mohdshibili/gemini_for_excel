@@ -6,7 +6,8 @@ Checked on December 26, 2026.
 
 - **Build:** `npm run build` passed TypeScript checking and production bundling.
 - **Tests:** `npm test` passed **51 tests across 6 files**. Coverage includes Excel range limits, rectangular matrices, outside-selection and overlapping proposals, formula/literal separation, stale-data rejection, pinned worksheet IDs, sheet renaming, sample calculations, HTTP validation, secret handling, and mocked Gemini responses and failures. Chart tests cover offset and nonadjacent source ranges, selection confinement, aligned numeric series, pie constraints, source-edit conflicts, sample creation without cell writes, all four native chart types, linked Excel series, stale chart rejection, and ExcelApi 1.7 feature detection. Pages tests cover caller-only keys, ignored shared secrets, model forwarding, abort signals, byte-limited streamed bodies, JSON/method/origin validation, error handling, dynamic manifests for Pages/custom domains, and HEAD responses.
-- **Browser workflow:** `node scripts/check-chart-ui.mjs` passed isolated, key-free Chrome checks at 1440px (column, bar, line, pie) and 390px (column). Checks include previews, creation, exact source references, duplicate-apply prevention, missing-attachment behavior, task-pane overflow, and no uncaught browser exceptions. The plain assistant reply measures **133px** at both widths, instead of inheriting the sidebar's 710px minimum height. Chart screenshots were visually reviewed.
+- **Browser workflow:** `node scripts/check-chart-ui.mjs` passed isolated, key-free Chrome checks at 1440px (column, bar, line, pie) and 390px (column). Checks include previews, creation, exact source references, duplicate-apply prevention, missing-attachment behavior, task-pane overflow, and no uncaught browser exceptions. The plain assistant reply measures **147px** at both widths. Chart screenshots were visually reviewed.
+- **Theme and task-pane checks:** the same script verifies manual light/dark switching, persistence after reload, Auto mode, live OS preference changes, themed settings, and operation when browser storage is blocked. Mocked Excel checks at **600px, 390px, and 320px** cover dark Office on a light OS, older Office color-based detection, unsupported-host fallback, column-letter headers, no page overflow, and a visible composer. These are browser/Office-mock checks, not a native Excel session. Both themes, narrow panes, settings, charts, and table previews were visually reviewed.
 - **Manifest:** `npm run validate:manifest` passed Microsoft's schema and acceptance validation.
 - **Runtime dependencies:** `npm audit --omit=dev` reported **0 vulnerabilities**. Office sideloading development dependencies still have 9 upstream audit findings after updating the direct tooling and running `npm audit fix`.
 - **Live preview:** available at `http://localhost:3000` while `npm run dev` runs.
@@ -21,7 +22,7 @@ Checked on December 26, 2026.
 
 ## Interface review
 
-The interface uses one DM Sans type family, neutral surfaces, and worksheet-green accents. Browser mode has a working sample table with a compact assistant; Excel mode uses the full task-pane area. The welcome content has a short entrance animation; controls have restrained hover/focus states, with reduced-motion support. No stock images or invented endorsements are used.
+The interface uses one DM Sans type family, semantic light/charcoal surfaces, and worksheet-green/mint accents. Browser mode has a working sample table with a compact assistant; Excel mode uses the full task-pane area. The welcome content has a short entrance animation; controls have restrained hover/focus states, with reduced-motion support. The UI refresh adds a compact composer, persistent theme choice, column headers and numeric alignment in proposals, and readable applied states. No stock images or invented endorsements are used. The optional UI/UX skill's search/reference files were unavailable; its inline accessibility and interaction guidance was used instead.
 
 Headless desktop (1440px) and mobile (390px) screenshots were generated and visually reviewed. The mobile review led to larger cell tap targets, and the review also improved muted-text contrast and the visibility of all three starter prompts.
 
@@ -31,18 +32,32 @@ Local screenshots:
 - `.taste-skill/mobile.png`
 - `.taste-skill/chart-1440.png`
 - `.taste-skill/chart-390.png`
+- `.taste-skill/theme-dark-1440.png`
+- `.taste-skill/theme-light-1440.png`
+- `.taste-skill/theme-settings-390.png`
+- `.taste-skill/excel-dark-welcome-320.png`
+- `.taste-skill/excel-dark-proposal-390.png`
+- `.taste-skill/excel-light-proposal-390.png`
 
-The original marketing-page layout checker finished **OPEN with 11 findings**, rather than PASS. No waivers were added. This checker was not rerun for the chart update; targeted browser workflow and screenshot checks were used instead. The original findings are documented here because its landing-page assumptions do not match a scrollable spreadsheet application:
+### Generic design gate
+
+The theme refresh's first generic design-gate run reported **GATE: FAIL 33 (round 1 of 3)** and 19 nonblocking warnings. No waivers were added. The gate assumes a full-screen marketing site, while this is a split workbook/chat application with deliberately scrollable panes. These findings remain recorded rather than changing the application into a landing page or hiding it from the checker. The app-specific browser checks above passed.
 
 | Check | Count | Context |
 | --- | ---: | --- |
-| `hero-fill` | 1 | Interprets the reordered mobile assistant and workbook as consecutive marketing hero sections. |
-| `overlap-text` | 1 | Reports table rows under the scroll viewport's bottom edge; the table is clipped inside its scroll container. |
+| `hero-fill`, `hero-screen`, `screen-short`, `hero-fold` | 5 | Expects full-viewport marketing heroes rather than a simultaneous workbook and task pane. |
+| `flush` | 1 | Compares the workbook note's baseline to the adjacent assistant's top rule. |
+| `sample-label` | 1 | Requests removal of sample labels; those labels truthfully distinguish local sample responses and data from Gemini and the user's workbook. |
+| `overlap-text` | 2 | Reports rows and starter text clipped at internal scroll boundaries; the fixed composer and table footer remain outside those scroll containers. |
 | `no-visual` | 1 | Does not recognize the working spreadsheet table as a product visual. |
 | `cta` | 2 | Looks for marketing calls to action; the application has prompt, send, selection, and workbook controls. |
+| `copy-headline`, `heading-scale` | 2 | Compares headings in two independent application panels to a marketing hero heading. |
+| `field-label` | 2 | Range box and chat composer have explicit screen-reader labels and contextual UI, rather than separate visible form-field headings. |
+| `moment-none` | 1 | Expects a decorative marketing animation section in the spreadsheet tool. |
+| `section-height`, `one-section`, `one-heading` | 5 | Expects every section, including the footer, to occupy a full screen and prohibits side-by-side panel headings. |
+| `container-edges` | 6 | Expects marketing-site wrappers and a single content column rather than React's root and the working split view. |
+| `menu-toggle` | 1 | Misidentifies the sun/moon action as a navigation menu; its accessible label names the theme it switches to. |
 | `edge-left` | 3 | Flags intentional icon/text indentation and inset task-pane content. |
-| `screen-short` | 1 | Expects the workbook panel to be an entire viewport high. |
-| `hero-fold` | 1 | Expects a full-viewport marketing hero below a navigation bar. |
 | `bleed-one-side` | 1 | Flags the intentionally horizontally scrollable spreadsheet on mobile. |
 
-The checker also reported 10 nonblocking warnings, including small inline controls, and could not complete its 1440px consistency walk. Desktop screenshots were generated successfully using the separate screenshot tool. This is not a claim of full accessibility certification or comprehensive end-to-end coverage.
+Warnings include marketing fold/call-to-action counts, centered helper text, section spacing, and navigation-family expectations. The existing worksheet-green brand and DM Sans typography were retained, with charcoal/mint dark tokens; no new marketing palette, hero, shader, scene, or decorative animation was added. Copy stays focused on worksheet actions. No assumed business facts, stock photographs, or client-asset placeholders were introduced. This is not a claim of full accessibility certification or comprehensive end-to-end coverage.
