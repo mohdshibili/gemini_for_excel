@@ -45,7 +45,9 @@ Push the source to your GitHub or GitLab repository and connect it in **Cloudfla
 | Build command | `npm run build:pages` |
 | Build output directory | `dist` |
 | Root directory | The folder containing `package.json` and `functions/` |
-| Node version | 22.12+ (set `NODE_VERSION` if needed) |
+| Node version | Node 22, detected from the root `.node-version` file |
+
+No `NODE_VERSION` environment variable is needed. Remove any existing override if you want Cloudflare to use the version file.
 
 The project name must match `name` in `wrangler.jsonc`. The root `functions/` directory is deployed alongside the built assets. Use Git integration or Wrangler: dashboard drag-and-drop of `dist` does not compile this project's Functions. Choose Git integration at project creation if you want automatic Git deployments; a Direct Upload project cannot later switch to Git integration.
 

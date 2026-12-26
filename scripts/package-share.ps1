@@ -26,7 +26,7 @@ try {
     # Explicit allowlist: never copy .env, browser state, certificates, or node_modules.
     $Entries = @('dist', 'src', 'shared', 'server', 'functions', 'public', 'scripts', 'tests', 'distribution',
         'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'index.html',
-        'manifest.xml', '.env.example', '.gitignore', 'wrangler.jsonc', 'README.md', 'VERIFICATION.md')
+        'manifest.xml', '.env.example', '.gitignore', '.node-version', 'wrangler.jsonc', 'README.md', 'VERIFICATION.md')
     foreach ($Entry in $Entries) {
         Copy-Item -LiteralPath (Join-Path $Root $Entry) -Destination $App -Recurse
     }
