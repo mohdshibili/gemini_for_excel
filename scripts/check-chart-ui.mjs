@@ -6,8 +6,10 @@ import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { strFromU8, unzipSync } from 'fflate';
 
 const root = path.resolve('.taste-skill');
+const sourceFile = await fs.readFile(new URL('../tests/fixtures/edited-copy-source.xlsx', import.meta.url));
 const excelSample = [
   ['Month', 'Region', 'Product', 'Units', 'Revenue'],
   ['Jan', 'North', 'Widgets', 120, 2400], ['Feb', 'North', 'Widgets', 150, 3000],
@@ -19,10 +21,15 @@ const excelSample = [
 // Mock only the Office host and API boundary; run the real app and Excel adapter.
 const officeStub = `
   window.__officeMockTheme = { isDarkTheme: true, bodyBackgroundColor: '#181818' };
-  window.Office = { HostType: { Excel: 'Excel' }, EventType: { DocumentSelectionChanged: 'selection' },
+  window.Office = { FileType: { Compressed: 'compressed' }, AsyncResultStatus: { Succeeded: 'ok' }, HostType: { Excel: 'Excel' }, EventType: { DocumentSelectionChanged: 'selection' },
     onReady: (callback) => callback({ host: 'Excel' }),
     context: { get officeTheme() { return window.__officeMockTheme; }, requirements: { isSetSupported: () => true },
-      document: { addHandlerAsync() {}, removeHandlerAsync() {} } } };
+      document: { addHandlerAsync() {}, removeHandlerAsync() {}, getFileAsync(type, options, cb) {
+        const data = Uint8Array.from(atob('${sourceFile.toString('base64')}'), char => char.charCodeAt(0));
+        cb({status:'ok',value:{size:data.length, sliceCount:Math.ceil(data.length / 4096), getSliceAsync(i, done) {
+          done({status:'ok',value:{data:data.slice(i*4096,(i+1)*4096)}});
+        }, closeAsync(done) { window.__fileClosed = true; done({status:'ok'}); }}});
+      } } } };
   const values = ${JSON.stringify(excelSample)};
   window.__selectedAddress = 'A1';
   window.__officeRanges = {};
@@ -39,11 +46,12 @@ const officeStub = `
   const sheet = { id: 'sheet-1', name: 'Sheet1', tables, load() {}, getRange: (address) => range(address), getUsedRangeOrNullObject: () => range('C4:G14') };
   function range(address) {
     const data = address === 'C4:G14' ? values : address === 'BI12:BO23' ? Array.from({length:12}, () => Array(7).fill('')) : [['']];
+    let stored = data;
     return window.__officeRanges[address] ??= { address: 'Sheet1!' + address, cellCount: data.length*data[0].length, isNullObject: false,
-      values: data, formulas: data, worksheet: sheet, load() {},
+      get values() { return stored; }, set values(next) { stored = next; this.formulas = structuredClone(next); }, formulas: data, worksheet: sheet, load() {},
       format: { fill: {}, font: {}, autofitColumns() {} } };
   }
-  window.Excel = { HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, run: async (callback) => callback({ workbook: {
+  window.Excel = { createWorkbook: async base64 => { if (!window.__fileClosed) throw new Error('Export left open'); window.__openedCopy = base64; }, HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, run: async (callback) => callback({ workbook: {
     getSelectedRange: () => range(window.__selectedAddress), worksheets: { getActiveWorksheet: () => sheet, getItem: () => sheet, add: newReport }
   }, sync: async () => {} }) };
 `;
@@ -109,6 +117,11 @@ try {
       }
       const sampleRows = [Array.from({length:7}, (_,i) => `Column ${i+1}`), ...Array.from({length:11}, (_,r) => Array.from({length:7}, (_,c) => r*7+c+1))];
       const advanced = {
+        'Chart in an edited copy': { message: 'Add a note, a formula and a revenue chart.', actions: [
+          {kind:'values', range:'I4', label:'Note', cells:[['=Revenue & units']]},
+          {kind:'formulas', range:'I5', label:'Double revenue', cells:[['=G5*2']]},
+          {kind:'chart', range:'C4:G7', categories:'C5:C7', series:[{name:'Revenue',range:'G5:G7'}], chartType:'column', title:'Revenue & units', label:'Revenue chart'},
+        ]},
         'Create a PivotTable': { message: 'Group revenue by region.', actions: [{ kind: 'pivot', range: 'C4:G14', label: 'Revenue by region', rows: ['Region'], columns: [], measures: [{ field: 'Revenue', aggregate: 'sum' }] }] },
         'Draft Power Query M': { message: 'Use a named table called Orders.', actions: [], draft: { language: 'power-query-m', code: 'let Source = Excel.CurrentWorkbook(){[Name="Orders"]}[Content]\nin Source' } },
         'Draft VBA': { message: 'Review the macro in Excel.', actions: [], draft: { language: 'vba', code: 'Sub FitColumns()\n    Selection.Columns.AutoFit\nEnd Sub' } },
@@ -308,6 +321,28 @@ try {
     await send('Input.insertText', { text });
   };
   await reopenExcel();
+  await submit('Chart in an edited copy');
+  await click('.proposal .secondary-button');
+  await wait('document.querySelector(".proposal .primary-button")?.textContent === "Copy opened" || document.querySelector(".error-banner")');
+  assert.equal(await evaluate('document.querySelector(".error-banner")?.textContent ?? null'), null);
+  assert.match(await evaluate('document.querySelector(".change-report summary").textContent'), /2 cells verified · 2 changed/);
+  assert.equal(await evaluate('window.__officeRanges.I4'), undefined, 'No live write for an edited copy');
+  const editedFile = Buffer.from(await evaluate('window.__openedCopy'), 'base64');
+  const originalParts = unzipSync(sourceFile), editedParts = unzipSync(editedFile);
+  for (const part of ['xl/worksheets/sheet2.xml','xl/styles.xml','xl/charts/chart1.xml']) assert.deepEqual(editedParts[part], originalParts[part], `Preserved ${part}`);
+  const insertedChart = strFromU8(editedParts['xl/charts/chart2.xml']);
+  assert.match(insertedChart, /'Sheet1'!\$G\$5:\$G\$7/);
+  assert.match(insertedChart, /Revenue &amp; units/);
+  assert.match(strFromU8(editedParts['xl/worksheets/sheet1.xml']), /<f>G5\*2<\/f>/);
+  await fs.writeFile(path.join(root, 'verified-edited-copy.xlsx'), editedFile);
+  await click('[aria-label="New conversation"]');
+  await evaluate('window.__officeRanges["C4:G14"].values[1][4] = 99; window.__openedCopy = null');
+  await submit('Chart in an edited copy');
+  await click('.proposal .secondary-button');
+  await wait('document.querySelector(".error-banner")?.textContent.includes("no longer match")');
+  assert.equal(await evaluate('window.__openedCopy'), null, 'A stale export never opens a copy');
+  await reopenExcel();
+  console.log('PASS sliced XLSX export, verified value/formula writes, preserved second sheet/style/existing chart, additional linked chart, stale copy rejection');
   await evaluate('window.__selectedAddress = "BI12:BO23"');
   await contextMode('selection');
   await wait('document.querySelector(".context-detail").textContent.includes("BI12:BO23")');
@@ -324,6 +359,7 @@ try {
   assert.deepEqual(requests.at(-1).history, []);
   assert.deepEqual(await evaluate('window.__tablesCreated'), [['Sheet1!BI12:BO23', true]]);
   assert.equal(await evaluate('window.__officeRanges["BI12:BO23"].values[11][6]'), 77);
+  assert.match(await evaluate('document.querySelector(".change-report summary").textContent'), /84 cells verified · 84 changed/);
   console.log('PASS screenshot workflow: restored draft on failure, clean retry, automatic 84-cell write and native table call at BI12:BO23');
   await click('[aria-label="New conversation"]');
   await contextMode('sheet');

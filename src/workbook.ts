@@ -1,16 +1,19 @@
 import { type Action, type Cell, type CellFormat, type ChartAction, type Matrix, type Selection, MAX_CELLS, MAX_SHEET_CELLS, columnName, contains, intersects, literalCell, parseRange, sameSnapshot, selectionSchema, sourceSnapshot, validateAnswer } from '../shared/contracts';
 import { sampleData } from '../shared/sample-data';
+import { checkOtherCells, checkWrittenCells, isCellWrite, summarizeChanges, WriteQueue, type ChangeReport } from './change-report';
 export { sampleData } from '../shared/sample-data';
 
 export interface Workbook {
   mode: 'excel' | 'demo';
   readSelection(): Promise<Selection>;
   readSheet(): Promise<Selection>;
-  apply(actions: Action[], snapshot: Selection): Promise<void>;
+  apply(actions: Action[], snapshot: Selection): Promise<ChangeReport>;
+  openEditedCopy?(actions: Action[], snapshot: Selection): Promise<ChangeReport>;
   subscribe(callback: () => void): () => void;
 }
 
 export class DemoWorkbook implements Workbook {
+  private writes = new WriteQueue();
   mode = 'demo' as const;
   data: Matrix = structuredClone(sampleData);
   formulas: Matrix = structuredClone(sampleData);
@@ -42,7 +45,8 @@ export class DemoWorkbook implements Workbook {
     const address = top === Infinity ? 'A1' : `${columnName(left)}${top + 1}:${columnName(right)}${bottom + 1}`;
     return selectionSchema.parse({ ...this.snapshot(address), scope: 'sheet' });
   }
-  async apply(actions: Action[], snapshot: Selection) {
+  apply(actions: Action[], snapshot: Selection) { return this.writes.run(() => this.applyPlan(actions, snapshot)); }
+  private async applyPlan(actions: Action[], snapshot: Selection) {
     validateAnswer({ message: 'Apply', actions }, snapshot);
     if (actions.some(action => action.kind === 'pivot')) throw new Error('Open the add-in in Excel to create a native PivotTable. The browser sample only previews the layout.');
     // Compare pinned cells, not the user's current selection.
@@ -78,7 +82,13 @@ export class DemoWorkbook implements Workbook {
         this.data[rowIndex][colIndex] = product ? Number(this.data[Number(product[1]) - 1]?.[3] || 0) * Number(this.data[Number(product[1]) - 1]?.[4] || 0) : value;
       }));
     }
+    for (const action of actions.filter(isCellWrite)) {
+      const { values, formulas } = this.snapshot(action.range);
+      checkWrittenCells(action, values, formulas);
+    }
+    checkOtherCells(snapshot, actions, this.snapshot(snapshot.address).formulas);
     this.changed();
+    return summarizeChanges(actions, snapshot);
   }
 }
 
@@ -126,6 +136,25 @@ function applyFormat(target: Excel.Range, format: CellFormat, address: string) {
 
 export class ExcelWorkbook implements Workbook {
   mode = 'excel' as const;
+  private writes = new WriteQueue();
+  private withWriteLock<T>(work: () => Promise<T>): Promise<T> {
+    const url = Office.context.document?.url;
+    return this.writes.run(async () => url && globalThis.navigator?.locks ? await navigator.locks.request(`gemini-workbook:${url.split(/[?#]/)[0]}`, work) : await work());
+  }
+  apply(actions: Action[], snapshot: Selection) { return this.withWriteLock(() => this.applyPlan(actions, snapshot)); }
+  openEditedCopy(actions: Action[], snapshot: Selection) {
+    return this.withWriteLock(async () => {
+      validateAnswer({ message: 'Open edited copy', actions }, snapshot);
+      const { openEditedWorkbook } = await import('./xlsx-copy');
+      // Worksheet IDs survive renames. Resolve the pinned sheet immediately before export.
+      const sheetName = await Excel.run(async context => {
+        const sheet = context.workbook.worksheets.getItem(snapshot.sheetId);
+        sheet.load('name'); await context.sync(); return sheet.name;
+      });
+      await openEditedWorkbook(actions, { ...snapshot, sheetName });
+      return summarizeChanges(actions, snapshot);
+    });
+  }
   async readSheet(): Promise<Selection> {
     if (!Office.context.requirements.isSetSupported('ExcelApi', '1.4')) throw new Error('Whole sheet requires ExcelApi 1.4. Update Excel or choose Selection.');
     return Excel.run((context) => sheetSnapshot(context, context.workbook.worksheets.getActiveWorksheet()));
@@ -148,7 +177,7 @@ export class ExcelWorkbook implements Workbook {
     Office.context.document.addHandlerAsync(Office.EventType.DocumentSelectionChanged, handler);
     return () => { Office.context.document.removeHandlerAsync(Office.EventType.DocumentSelectionChanged, { handler }); };
   }
-  async apply(actions: Action[], snapshot: Selection) {
+  private async applyPlan(actions: Action[], snapshot: Selection) {
     validateAnswer({ message: 'Apply', actions }, snapshot);
     if (actions.some((action) => action.kind === 'chart') && !Office.context.requirements.isSetSupported('ExcelApi', '1.7')) {
       throw new Error('Creating charts requires ExcelApi 1.7. Update Excel or open the workbook in Excel on the web.');
@@ -238,7 +267,22 @@ export class ExcelWorkbook implements Workbook {
       }
       try { await context.sync(); }
       catch { throw new UnconfirmedWrite('Excel could not confirm all changes. Check the target cells, tables, charts and any new worksheets before making a new request; some changes may have applied.'); }
+      try {
+        const reads = actions.filter(isCellWrite).map(action => {
+          const range = sheet.getRange(action.range);
+          range.load('values,formulas');
+          return { action, range };
+        });
+        const sharedRange = sheet.getRange(snapshot.address);
+        sharedRange.load('formulas');
+        await context.sync();
+        for (const { action, range } of reads) checkWrittenCells(action, range.values, range.formulas);
+        checkOtherCells(snapshot, actions, sharedRange.formulas);
+      } catch (error) {
+        throw new UnconfirmedWrite(`Excel accepted the write, but verification failed. ${error instanceof Error ? error.message : ''} Check the workbook before asking again.`);
+      }
     });
+    return summarizeChanges(actions, snapshot);
   }
 }
 

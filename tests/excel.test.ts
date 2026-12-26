@@ -1,13 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExcelWorkbook, UnconfirmedWrite } from '../src/workbook';
-import { type ChartAction, type PivotAction, type Selection } from '../shared/contracts';
+import { type ChartAction, type Matrix, type PivotAction, type Selection } from '../shared/contracts';
 import { generateAnswer } from '../server/gemini';
 import { handlePagesApi } from '../server/pages';
 
 afterEach(() => vi.unstubAllGlobals());
 
+// Office returns literals in both values and formulas, without the text-entry apostrophe.
+function cellContents(initial: Matrix = []) {
+  let values = structuredClone(initial), formulas = structuredClone(initial);
+  const sent = vi.fn();
+  return {
+    sent, load: vi.fn(), get values() { return values; }, get formulas() { return formulas; },
+    set values(matrix: Matrix) {
+      sent(matrix);
+      values = matrix.map(row => row.map(v => typeof v === 'string' && v.startsWith("'") ? v.slice(1) : v));
+      formulas = structuredClone(values);
+    },
+    set formulas(matrix: Matrix) { formulas = matrix; },
+  };
+}
+
 function host(values: (string | number)[][] = [[5, 10]], address = 'A1:B1') {
-  const target = { values: [] as unknown[][], formulas: [] as unknown[][], numberFormat: [] as string[][], format: { fill: { color: '' }, font: { color: '', bold: false, italic: false, size: 11 }, wrapText: false, horizontalAlignment: '', autofitColumns: vi.fn() } };
+  const target = Object.assign(cellContents(), { numberFormat: [] as string[][], format: { fill: { color: '' }, font: { color: '', bold: false, italic: false, size: 11 }, wrapText: false, horizontalAlignment: '', autofitColumns: vi.fn() } });
   const firstSeries = { name: '', setValues: vi.fn(), setXAxisValues: vi.fn() };
   const nextSeries = { name: '', setValues: vi.fn(), setXAxisValues: vi.fn() };
   const chart = { title: { text: '', visible: false }, legend: { visible: false }, width: 0, height: 0, setPosition: vi.fn(), series: { getItemAt: vi.fn(() => firstSeries), add: vi.fn(() => nextSeries) } };
@@ -20,7 +35,7 @@ function host(values: (string | number)[][] = [[5, 10]], address = 'A1:B1') {
     if (!chartRanges.has(range)) chartRanges.set(range, { address: range });
     return chartRanges.get(range);
   }) };
-  const original = { ...target, address: `'Renamed sales'!${address}`, cellCount: values.length * values[0].length, isNullObject: false, values, formulas: structuredClone(values), load: vi.fn(), worksheet: sheet };
+  const original = Object.assign(cellContents(values), { format: target.format, address: `'Renamed sales'!${address}`, cellCount: values.length * values[0].length, isNullObject: false, worksheet: sheet });
   const getItem = vi.fn(() => sheet);
   const sync = vi.fn().mockResolvedValue(undefined);
   const getSelectedRange = vi.fn(() => original);
@@ -49,7 +64,7 @@ describe('Office.js writes', () => {
     const answer = await response.json();
     expect(answer.message).toContain('built-in example');
     expect(fetcher).toHaveBeenCalledTimes(2);
-    const dest = { values: Array.from({ length: 9 }, () => Array(6).fill('')), formulas: Array.from({ length: 9 }, () => Array(6).fill('')), load: vi.fn() };
+    const dest = cellContents(Array.from({ length: 9 }, () => Array(6).fill('')));
     const originalGet = mock.sheet.getRange.getMockImplementation()!;
     mock.sheet.getRange.mockImplementation(address => address === 'A1:F9' ? dest : originalGet(address));
     await book.apply(answer.actions, selection);
@@ -76,15 +91,24 @@ describe('Office.js writes', () => {
     await new ExcelWorkbook().apply([{ label: 'Literal text', kind: 'values', range: 'A1', cells: [['=not_a_formula']] }], snapshot);
     expect(mock.getItem).toHaveBeenCalledWith('sheet-id');
     expect(mock.sheet.getRange).toHaveBeenCalledWith('A1');
-    expect(mock.target.values).toEqual([["'=not_a_formula"]]);
-    expect(mock.target.formulas).toEqual([]);
-    expect(mock.sync).toHaveBeenCalledTimes(2);
+    expect(mock.target.sent).toHaveBeenCalledWith([["'=not_a_formula"]]);
+    expect(mock.target.values).toEqual([['=not_a_formula']]);
+    expect(mock.sync).toHaveBeenCalledTimes(3);
   });
   it('writes intentional formulas through the formula API', async () => {
     const mock = host();
     await new ExcelWorkbook().apply([{ label: 'Formula', kind: 'formulas', range: 'B1', cells: [['=A1*2']] }], snapshot);
     expect(mock.target.formulas).toEqual([['=A1*2']]);
     expect(mock.target.values).toEqual([]);
+  });
+  it('marks an accepted write unconfirmed if read-back differs or a nearby input changed', async () => {
+    const action = { kind: 'values' as const, range: 'A1', cells: [[20]], label: 'Update' };
+    const mismatch = host();
+    mismatch.target.load.mockImplementation(() => { mismatch.target.values = [[19]]; });
+    await expect(new ExcelWorkbook().apply([action], snapshot)).rejects.toThrow('A1 did not match');
+    const other = host();
+    other.target.load.mockImplementation(() => { other.original.formulas = [[20, '=11']]; });
+    await expect(new ExcelWorkbook().apply([action], snapshot)).rejects.toThrow('B1 changed outside');
   });
   it('never queues a write when original cells have changed', async () => {
     const mock = host([[6, 10]]);
@@ -145,7 +169,7 @@ describe('Whole sheet reads and formatting', () => {
   it('supports new destinations on an empty sheet but refuses an unseen formula even when its value is blank', async () => {
     const mock = host([['']], 'A1');
     const blank = await new ExcelWorkbook().readSheet();
-    const destination = { values: [['']], formulas: [['']], load: vi.fn() };
+    const destination = cellContents([['']]);
     const originalGet = mock.sheet.getRange.getMockImplementation()!;
     mock.sheet.getRange.mockImplementation((address) => address === 'B1' ? destination : originalGet(address));
     const action = { kind: 'values' as const, label: 'Create', range: 'B1', cells: [['Hello']] };
@@ -172,7 +196,7 @@ describe('Native Excel charts', () => {
     expect(mock.chart.title).toEqual({ text: 'Revenue', visible: true });
     expect(mock.chart.setPosition).toHaveBeenCalledWith('E1');
     expect(mock.target.values).toEqual([]);
-    expect(mock.sync).toHaveBeenCalledTimes(2);
+    expect(mock.sync).toHaveBeenCalledTimes(3);
   });
   it('adds extra series and refuses stale charts before creating anything', async () => {
     const mock = host(values, source.address);

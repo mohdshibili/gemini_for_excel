@@ -205,7 +205,8 @@ svg { flex-shrink: 0; }
 .proposal-table thead th { position: sticky; top: 0; z-index: 1; font-weight: 500; }
 .proposal-table tbody th { width: 26px; text-align: right; border-right: 1px solid var(--line); }
 .proposal-table tbody tr:hover td { background: var(--surface-raised); }
-.proposal-actions { padding: 12px; display: flex; gap: 8px; align-items: center; }
+.proposal-actions { padding: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.report-note { padding: 8px 12px; margin: 0; color: var(--muted); font-size: 12px; }
 .primary-button, .secondary-button { display: inline-flex; justify-content: center; align-items: center; gap: 8px; min-height: 44px; padding: 10px 14px; background: var(--green); color: var(--on-green); border-radius: 8px; font-size: 12px; text-decoration: none; font-weight: 600; }
 .primary-button:hover:not(:disabled) { background: var(--green-hover); transform: translateY(-1px); }
 .secondary-button { background: var(--pale); color: var(--green); }

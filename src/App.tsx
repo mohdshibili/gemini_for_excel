@@ -3,11 +3,12 @@ import { ArrowDownToLine, ArrowRight, ArrowUp, Asterisk, ChartColumn, Check, Che
 import { type Answer, type CellFormat, type ContextMode, type Selection, DEFAULT_MODEL, MAX_REQUEST_BYTES, columnName, literalCell, modelIdSchema, parseRange, sourceSnapshot, validateAnswer } from '../shared/contracts';
 import { connectWorkbook, DemoWorkbook, UnconfirmedWrite, type Workbook } from './workbook';
 import { needsFormulaReview } from './auto-apply';
+import { isCellWrite, summarizeChanges, type ChangeReport } from './change-report';
 import { demoAnswer } from './demo';
 import { useTheme, type ThemePreference } from './theme';
 import { loadConnection, storeConnection, type Connection } from './connection';
 
-type Message = { id: string; role: 'user' | 'assistant'; text: string; answer?: Answer; snapshot?: Selection | null; sample?: boolean; applied?: boolean; unconfirmed?: boolean; reviewNote?: string };
+type Message = { id: string; role: 'user' | 'assistant'; text: string; answer?: Answer; snapshot?: Selection | null; sample?: boolean; applied?: boolean; editedCopy?: boolean; report?: ChangeReport; unconfirmed?: boolean; reviewNote?: string };
 const ChartPreview = lazy(() => import('./ChartPreview'));
 const sheetExamples = ['Summarize this data', 'Create a chart', 'Add colors'];
 const generalExamples = ['When should I use XLOOKUP?', 'Explain absolute cell references'];
@@ -111,7 +112,7 @@ export function App() {
       let answer: Answer;
       if (sample) answer = validateAnswer(demoAnswer(text, snapshot), snapshot);
       else {
-        const payload = JSON.stringify({ prompt: text, model, selection: snapshot, history: messages.slice(-12).map((m) => ({ role: m.role, text: replyText(m).slice(0, 15930) + (m.applied ? '\n[Changes applied to the worksheet.]' : m.unconfirmed ? '\n[Excel could not confirm these changes.]' : '') })) });
+        const payload = JSON.stringify({ prompt: text, model, selection: snapshot, history: messages.slice(-12).map((m) => ({ role: m.role, text: replyText(m).slice(0, 15930) + (m.editedCopy ? '\n[Opened an edited copy. Original unchanged.]' : m.applied ? '\n[Changes applied to the worksheet.]' : m.unconfirmed ? '\n[Excel could not confirm these changes.]' : '') })) });
         if (new TextEncoder().encode(payload).byteLength > MAX_REQUEST_BYTES) throw new Error('The sheet data and chat exceed 2 MB. Choose Selection to share fewer cells, or start a new conversation.');
         const response = await fetch('/api/chat', {
           method: 'POST', signal: abort.signal,
@@ -125,6 +126,7 @@ export function App() {
       abort.signal.throwIfAborted();
       const reply: Message = { id: crypto.randomUUID(), role: 'assistant', text: answer.message, answer, snapshot, sample };
       if (autoApply && answer.actions.some(action => action.kind === 'pivot')) reply.reviewNote = 'Review required: each PivotTable adds a worksheet.';
+      else if (autoApply && snapshot && summarizeChanges(answer.actions, snapshot).replacedFormulas) reply.reviewNote = 'Review required: this edit replaces existing formulas with fixed values.';
       else if (autoApply && snapshot && needsFormulaReview(answer.actions, snapshot)) reply.reviewNote = 'Review required: this plan uses a formula outside Auto-apply’s local arithmetic and aggregate functions.';
       setMessages((current) => [...current, reply]);
       if (autoApply && snapshot && answer.actions.length && !reply.reviewNote) await apply(reply);
@@ -136,14 +138,16 @@ export function App() {
     } finally { setBusy(false); requestBusy.current = false; controller.current = null; }
   }
 
-  async function apply(message: Message) {
-    if (!workbook || !message.snapshot || !message.answer || message.applied || message.unconfirmed || writeBusy.current) return;
+  async function apply(message: Message, copy = false) {
+    if (!workbook || !message.snapshot || !message.answer || message.applied || message.editedCopy || message.unconfirmed || writeBusy.current) return;
     writeBusy.current = true;
     setApplying(true); setError('');
     try {
-      await workbook.apply(message.answer.actions, message.snapshot);
-      setMessages((current) => current.map((m) => m.id === message.id ? { ...m, applied: true } : m));
-      setNotice(workbook.mode === 'demo' ? 'Changes applied to the sample workbook.' : 'Changes applied to your workbook.');
+      const write = copy ? workbook.openEditedCopy : workbook.apply;
+      if (!write) throw new Error('This Excel host cannot open an edited copy.');
+      const report = await write.call(workbook, message.answer.actions, message.snapshot);
+      setMessages((current) => current.map((m) => m.id === message.id ? { ...m, applied: !copy, editedCopy: copy, report } : m));
+      setNotice(copy ? 'Edited copy opened in Excel. Save it to keep your changes.' : workbook.mode === 'demo' ? 'Changes applied to the sample workbook.' : 'Changes applied to your workbook.');
       await refreshSelection();
     } catch (e) {
       if (e instanceof UnconfirmedWrite) setMessages(current => current.map(m => m.id === message.id ? { ...m, unconfirmed: true } : m));
@@ -194,7 +198,7 @@ export function App() {
             {message.role === 'assistant' && <div className="message-byline"><Asterisk size={15} />{message.sample ? 'Local sample' : 'Gemini'}<button className="icon-button" aria-label="Copy response" title="Copy response" onClick={() => { void copy(replyText(message)); }}><Copy size={14} /></button></div>}
             <p className="message-text">{message.text}</p>
             {message.answer?.draft && <CodeDraft draft={message.answer.draft} onCopy={copy} />}
-            {!!message.answer?.actions.length && <Proposal message={message} mode={workbook.mode} applying={applying} busy={busy} onApply={() => { void apply(message); }} onCopy={() => { void copy(JSON.stringify(message.answer?.actions, null, 2)); }} />}
+            {!!message.answer?.actions.length && <Proposal message={message} mode={workbook.mode} applying={applying} busy={busy} onApply={(copy) => { void apply(message, copy); }} onCopy={() => { void copy(JSON.stringify(message.answer?.actions, null, 2)); }} />}
           </article>)}</div>
           {busy && <div className="thinking" role="status"><Asterisk size={18} className="spin" /><span>{applying ? 'Applying worksheet changes…' : contextMode === 'sheet' ? 'Working with your sheet…' : contextMode === 'selection' ? 'Working with your selection…' : 'Thinking…'}</span></div>}
         </div>
@@ -230,7 +234,7 @@ function CodeDraft({ draft, onCopy }: { draft: NonNullable<Answer['draft']>; onC
   </section>;
 }
 
-function Proposal({ message, mode, applying, busy, onApply, onCopy }: { message: Message; mode: Workbook['mode']; applying: boolean; busy: boolean; onApply: () => void; onCopy: () => void }) {
+function Proposal({ message, mode, applying, busy, onApply, onCopy }: { message: Message; mode: Workbook['mode']; applying: boolean; busy: boolean; onApply: (copy?: boolean) => void; onCopy: () => void }) {
   const actions = message.answer!.actions;
   const charts = actions.filter((action) => action.kind === 'chart').length;
   const tables = actions.filter((action) => action.kind === 'table').length;
@@ -240,8 +244,10 @@ function Proposal({ message, mode, applying, busy, onApply, onCopy }: { message:
   const cells = actions.reduce((count, action) => count + (action.kind === 'values' || action.kind === 'formulas' ? action.cells.flat().length : 0), 0);
   const chartOnly = charts === actions.length;
   const formatOnly = formats === actions.length;
-  return <div className={`proposal ${message.applied ? 'proposal--applied' : ''}`}>
-    <div className="proposal-heading"><span>{chartOnly ? <ChartColumn size={16} /> : formatOnly ? <WandSparkles size={16} /> : <Table2 size={16} />}{message.applied ? 'Applied changes' : message.unconfirmed ? 'Unconfirmed changes' : chartOnly ? 'Chart preview' : formatOnly ? 'Formatting preview' : 'Proposed changes'}</span><span>{[cells ? `${cells} cells` : '', tables ? `${tables} table${tables > 1 ? 's' : ''}` : '', pivots ? `${pivots} PivotTable${pivots > 1 ? 's' : ''}` : '', charts ? `${charts} chart${charts > 1 ? 's' : ''}` : '', formats ? `${formats} style${formats > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</span></div>
+  const finished = Boolean(message.applied || message.editedCopy);
+  const canCopyFile = mode === 'excel' && actions.every(action => isCellWrite(action) || action.kind === 'chart') && !needsFormulaReview(actions, message.snapshot!) && Office.context.requirements.isSetSupported('CompressedFile', '1.1') && Office.context.requirements.isSetSupported('ExcelApi', '1.8') && typeof Office.context.document.getFileAsync === 'function';
+  return <div className={`proposal ${finished ? 'proposal--applied' : ''}`}>
+    <div className="proposal-heading"><span>{chartOnly ? <ChartColumn size={16} /> : formatOnly ? <WandSparkles size={16} /> : <Table2 size={16} />}{message.editedCopy ? 'Edited copy opened' : message.applied ? 'Applied changes' : message.unconfirmed ? 'Unconfirmed changes' : chartOnly ? 'Chart preview' : formatOnly ? 'Formatting preview' : 'Proposed changes'}</span><span>{[cells ? `${cells} cells` : '', tables ? `${tables} table${tables > 1 ? 's' : ''}` : '', pivots ? `${pivots} PivotTable${pivots > 1 ? 's' : ''}` : '', charts ? `${charts} chart${charts > 1 ? 's' : ''}` : '', formats ? `${formats} style${formats > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</span></div>
     {actions.map((action, i) => action.kind === 'chart' ? <Suspense key={i} fallback={<p className="chart-loading" role="status">Loading chart preview…</p>}><ChartPreview action={action} snapshot={sourceSnapshot(message.snapshot!, action.range, actions.slice(0, i))} /></Suspense> : <details key={i} open={action.kind !== 'format' || actions.length === 1}>
       <summary>{action.kind === 'format' && action.format.fillColor && <i className="color-chip" aria-hidden="true" style={{ backgroundColor: action.format.fillColor }} />}<span>{action.label}</span><code>{action.range}</code></summary>
       {action.kind === 'pivot' ? <div className="format-preview"><dl>
@@ -251,11 +257,17 @@ function Proposal({ message, mode, applying, busy, onApply, onCopy }: { message:
         <div><dt>Destination</dt><dd>A1 on a new worksheet</dd></div>
       </dl></div> : action.kind === 'table' ? <p className="proposal-note">{mode === 'excel' ? 'Excel table with headers and column filters.' : 'Table in the sample grid. Excel adds column filters in the workbook.'}</p> : action.kind === 'format' ? <FormatPreview format={action.format} /> : <div className="proposal-table-scroll"><table className="proposal-table"><caption className="sr-only">{action.label}: {action.range}</caption><thead><tr><th scope="col" aria-label="Row" />{action.cells[0].map((_, ci) => <th scope="col" key={ci}>{columnName(parseRange(action.range).startCol + ci)}</th>)}</tr></thead><tbody>{action.cells.slice(0, 30).map((row, ri) => <tr key={ri}><th scope="row">{parseRange(action.range).startRow + ri + 1}</th>{row.map((cell, ci) => <td key={ci} className={typeof cell === 'number' ? 'numeric' : action.kind === 'formulas' ? 'formula-cell' : undefined}>{String(cell)}</td>)}</tr>)}</tbody></table>{action.cells.length > 30 && <p className="truncated-note">Showing 30 of {action.cells.length} rows. Copy the proposal to review all cells.</p>}</div>}
     </details>)}
-    {message.reviewNote && !message.applied && <p className="proposal-note">{message.reviewNote}</p>}
-    <div className="proposal-actions">{previewOnly ? <span className="pivot-hint">Open the add-in in Excel to create this report.</span> : <button className="primary-button" disabled={message.applied || message.unconfirmed || applying || busy} onClick={onApply}>{message.applied ? <CheckCheck size={16} /> : applying ? <LoaderCircle size={16} className="spin" /> : chartOnly ? <ChartColumn size={16} /> : <Check size={16} />}{message.unconfirmed ? 'Check workbook' : message.applied ? chartOnly ? 'Chart created' : 'Applied' : chartOnly ? `Create chart${charts > 1 ? 's' : ''}` : pivots === 1 && actions.length === 1 ? 'Create PivotTable' : 'Apply changes'}</button>}<button className="icon-button" aria-label="Copy complete proposal" title="Copy complete proposal" onClick={onCopy}><Copy size={16} /></button></div>
-    <p className="proposal-note">{message.snapshot?.sheetName} · {previewOnly ? 'Layout preview only' : chartOnly ? `Adds ${charts > 1 ? 'charts' : 'a chart'} without replacing cells` : formatOnly ? 'Changes formatting; preserves values and formulas' : 'Applies the changes shown above'}{mode === 'demo' ? ' in the sample workbook' : ''}.</p>
+    {message.reviewNote && !finished && <p className="proposal-note">{message.reviewNote}</p>}
+    {!!message.report?.checked && <details className="change-report"><summary>{message.report.checked} cell{message.report.checked === 1 ? '' : 's'} verified · {message.report.changed} changed</summary>
+      {message.report.examples.length > 0 && <div className="proposal-table-scroll"><table className="proposal-table"><caption className="sr-only">First {message.report.examples.length} changes on {message.snapshot?.sheetName}</caption><thead><tr><th scope="col">Cell</th><th scope="col">Before</th><th scope="col">After</th></tr></thead><tbody>{message.report.examples.map(example => <tr key={example.address}><th scope="row">{example.address}</th><td>{displayContent(example.before)}</td><td>{displayContent(example.after)}</td></tr>)}</tbody></table></div>}
+      <p className="report-note">{message.report.changed > message.report.examples.length ? `Showing the first ${message.report.examples.length} changes. ` : ''}{message.report.replacedFormulas ? `${message.report.replacedFormulas} formula(s) replaced with fixed values.` : 'Compared cell values and formulas.'}</p>
+    </details>}
+    <div className="proposal-actions">{previewOnly ? <span className="pivot-hint">Open the add-in in Excel to create this report.</span> : <button className="primary-button" disabled={finished || message.unconfirmed || applying || busy} onClick={() => onApply()}>{finished ? <CheckCheck size={16} /> : applying ? <LoaderCircle size={16} className="spin" /> : chartOnly ? <ChartColumn size={16} /> : <Check size={16} />}{message.unconfirmed ? 'Check workbook' : message.editedCopy ? 'Copy opened' : message.applied ? chartOnly ? 'Chart created' : 'Applied' : chartOnly ? `Create chart${charts > 1 ? 's' : ''}` : pivots === 1 && actions.length === 1 ? 'Create PivotTable' : 'Apply changes'}</button>}{canCopyFile && !finished && !message.unconfirmed && <button className="secondary-button" disabled={applying || busy} onClick={() => onApply(true)}>Open edited copy</button>}<button className="icon-button" aria-label="Copy complete proposal" title="Copy complete proposal" onClick={onCopy}><Copy size={16} /></button></div>
+    <p className="proposal-note">{message.snapshot?.sheetName} · {message.editedCopy ? 'Original unchanged. Save the new workbook to keep the edits' : previewOnly ? 'Layout preview only' : chartOnly ? `Adds ${charts > 1 ? 'charts' : 'a chart'} without replacing cells` : formatOnly ? 'Changes formatting; preserves values and formulas' : 'Applies the changes shown above'}{mode === 'demo' ? ' in the sample workbook' : ''}.</p>
   </div>;
 }
+
+function displayContent(value: string | number | boolean) { return value === '' ? '(blank)' : typeof value === 'string' && !value.startsWith('=') ? JSON.stringify(value) : String(value); }
 
 function cellStyle(format?: CellFormat): React.CSSProperties | undefined {
   if (!format) return undefined;
