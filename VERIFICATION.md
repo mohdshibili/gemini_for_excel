@@ -11,6 +11,7 @@ Checked on December 26, 2026.
 - **Manifest:** `npm run validate:manifest` passed Microsoft's schema and acceptance validation.
 - **Runtime dependencies:** `npm audit --omit=dev` reported **0 vulnerabilities**. Office sideloading development dependencies still have 9 upstream audit findings after updating the direct tooling and running `npm audit fix`.
 - **Live preview:** available at `http://localhost:3000` while `npm run dev` runs.
+- **UI refresh deployed:** commit `277f41c` passed the Cloudflare Pages deployment check. The public site served the new `index-BTpGmQ-8.js` and `index-D8uVkYRA.css` assets, including the theme preference and dark styles, at `https://gemini-for-excel.pages.dev/?v=277f41c`.
 - **Not exercised by these checks:** a real Gemini chart request or a real Excel host. Office behavior is covered by adapter mocks, not an Excel integration session. Browser checks force local sample mode and do not use the user's API key.
 
 ## Cloudflare Pages checks
@@ -41,7 +42,7 @@ Local screenshots:
 
 ### Generic design gate
 
-The theme refresh's first generic design-gate run reported **GATE: FAIL 33 (round 1 of 3)** and 19 nonblocking warnings. No waivers were added. The gate assumes a full-screen marketing site, while this is a split workbook/chat application with deliberately scrollable panes. These findings remain recorded rather than changing the application into a landing page or hiding it from the checker. The app-specific browser checks above passed.
+The theme refresh's generic design gate reported **GATE: FAIL 33 (round 2 of 3)** and 19 nonblocking warnings. An unchanged recheck reused the same results. No waivers were added. The gate assumes a full-screen marketing site, while this is a split workbook/chat application with deliberately scrollable panes. These findings remain recorded rather than changing the application into a landing page or hiding it from the checker. The app-specific browser checks above passed.
 
 | Check | Count | Context |
 | --- | ---: | --- |
