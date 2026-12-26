@@ -66,7 +66,7 @@ Hosted app: $BaseUrl
 3. Choose Home > Add-ins > More Settings > Upload My Add-in (labels vary by Office version).
 4. Select manifest.xml from this folder and upload it.
 5. Choose Home > Gemini. In Settings, add your own Gemini API key.
-6. Select cells, enable Include selected cells, and enter a prompt.
+6. Ask about the active sheet in the prompt box. Use its Whole sheet menu to share a Selection or No cells instead.
 
 ## Windows desktop Excel (including personal Microsoft accounts)
 

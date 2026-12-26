@@ -1,8 +1,20 @@
 import { type Action, type Answer, type Selection, columnName, parseRange } from '../shared/contracts';
+import { calculateRange } from '../shared/range-stats';
 
 export function demoAnswer(prompt: string, selection: Selection | null): Answer {
   if (!selection) return { message: 'Choose Whole sheet or Selection to try the sample workbook. With your own API key, you can also ask general Excel questions in No cells mode.', actions: [] };
   const range = parseRange(selection.address);
+  if (/compare revenue by region/i.test(prompt)) {
+    const headers = selection.values[0];
+    const revenue = headers.indexOf('Revenue');
+    const region = headers.indexOf('Region');
+    if (revenue < 0 || region < 0 || range.rows < 2) return { message: 'Include the Region and Revenue headers and their data rows, or switch to Whole sheet.', actions: [] };
+    const dataColumn = (index: number) => `${columnName(range.startCol + index)}${range.startRow + 2}:${columnName(range.startCol + index)}${range.endRow + 1}`;
+    const stats = calculateRange(selection, { range: dataColumn(revenue), groupBy: dataColumn(region) });
+    if (!stats.count) return { message: 'There are no numeric revenue values in the shared rows.', actions: [] };
+    const totals = stats.groups!.map((group) => `${group.label === '' ? '(blank)' : group.label}: ${group.sum.toLocaleString('en-US')}`).join('\n');
+    return { message: `Revenue by region\n${totals}\n\nSource: ${selection.sheetName}!${stats.range}, grouped by ${stats.groupBy}.`, actions: [] };
+  }
   if (/colou?r|format|style|bold/i.test(prompt)) {
     const header = `${columnName(range.startCol)}${range.startRow + 1}:${columnName(range.endCol)}${range.startRow + 1}`;
     return { message: 'Here is a soft green fill with a dark, contrasting header. Review the styles below, then apply them. All cell values and formulas are preserved.', actions: [

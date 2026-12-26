@@ -1,6 +1,6 @@
 # Gemini for Excel
 
-A working Excel task-pane add-in with a React/TypeScript interface, an Office.js workbook adapter, and a server-side Gemini API integration. Ask about selected cells, generate formulas, create charts, clean data, and review proposals before applying them.
+A Gemini agent for Excel. Ask about your sheet, compare groups of cells, generate formulas, create charts, or clean data. Review proposed changes before applying them.
 
 The browser preview includes an interactive sample workbook and clearly labeled local sample responses. Connecting a Gemini key enables real responses in either the browser preview or Excel.
 
@@ -39,7 +39,7 @@ The default model is `gemini-helium`. Override `GEMINI_MODEL` in `.env` or enter
    ```
    Alternatively, in Excel on the web use **Home → Add-ins → More Add-ins → My Add-ins → Upload My Add-in**, then choose `manifest.xml`. Menu labels and availability can vary with your Microsoft 365 tenant. See [Microsoft's sideloading instructions](https://learn.microsoft.com/office/dev/add-ins/testing/sideload-office-add-ins-for-testing) for Windows, Mac, and web alternatives.
 5. Choose **Gemini** on Excel's **Home** ribbon. Add your API key if it isn't configured on the server.
-6. Select one rectangular range, ask a question, and inspect any proposed cells before choosing **Apply changes**.
+6. Ask a question in the prompt box. Its **Whole sheet** menu also offers **Selection** and **No cells**. Expand **Example prompts** for ideas. Review any proposal before choosing **Apply changes** or **Create chart**.
 
 Use `npm run unsideload` to remove the development registration. `manifest.xml` points to HTTPS port **3000**; if you change the host or port, update every manifest URL.
 
@@ -71,6 +71,7 @@ Once deployed, download **`https://YOUR-PROJECT.pages.dev/manifest.xml`** and up
 
 - “Explain the formulas in this selection.”
 - “Summarize these sales figures and identify unusual rows.”
+- “Compare revenue by region.” The agent can calculate grouped totals from the shared cells and cite the source ranges. This example also works without a key in the browser sample.
 - “Fill F2:F9 with revenue formulas using the units in D and unit price in E.” Use **Whole sheet**, or select **A1:F9** in **Selection** mode.
 - “Trim leading and trailing spaces from these names, preserving formulas.”
 - “Create a column chart of revenue using month labels.” Use **Whole sheet** or include the data in **Selection**, then choose **Create chart** below the preview. Each source row is plotted separately.
@@ -81,6 +82,7 @@ Once deployed, download **`https://YOUR-PROJECT.pages.dev/manifest.xml`** and up
 - **Whole sheet** (default) reads the active sheet’s entire used range, including values, formulas, and sheet/address metadata. No highlighted range is needed. Formatting-only empty cells outside that range are not included. Supports up to **20,000 cells** in the used rectangle; larger sheets show a clear limit instead of silently truncating data. Empty sheets are represented by blank A1.
 - **Selection** reads only the selected rectangle (up to **2,000 cells**). **No cells** allows general Excel questions without sharing cell data. Other worksheets are not included in any mode.
 - Reads fresh context immediately before each request, then sends it with the prompt and up to 12 recent chat messages to Google. Prior cell snapshots are not resent; prior replies may still contain data. Requests have a **2 MB** limit. Conversation and session keys are not saved to browser storage.
+- For numeric questions, Gemini can request a read-only calculation: count, sum, average, minimum or maximum, optionally grouped by an aligned column. The server calculates from the same shared snapshot and returns the result to Gemini. One prompt can use up to three Gemini API calls (within one 60-second deadline); the agent cannot expand its access or apply its own proposals.
 - Validates model output on the server and again before applying. Proposals stay pinned to the original worksheet ID even if the active sheet or selection moves. Selection-mode edits stay inside that range. Whole-sheet proposals may add data to empty destinations elsewhere on the same sheet; these destinations are checked before writing.
 - Checks the original cell values and formulas before writing; stale proposals are rejected. Excel coauthoring changes can still occur between the check and write because Office.js does not offer transactional compare-and-swap.
 - Supports plain values, formulas, **cell formatting**, and **column, bar, line, and pie charts**. Formatting includes fill/text colors, bold, italic, font size, number formats, alignment, wrapping, and column autofit, preserving cell contents. Up to 8 actions per response; 2,000 cells per value/formula/chart action and 20,000 per formatting action. Formatting actions may overlap and are applied in order.
@@ -119,7 +121,8 @@ src/theme.ts          Persisted appearance choice, Office/system detection, and 
 src/workbook.ts        Office.js and browser workbook adapters
 src/demo.ts            Explicit local sample responses
 shared/contracts.ts   Request/response validation, range bounds, literal escaping
-server/gemini.ts       Stateless Gemini Interactions API integration
+shared/range-stats.ts  Read-only calculations and group comparisons on shared cells
+server/gemini.ts       Gemini agent loop and stateless Interactions API calls
 server/app.ts          Same-origin API, validation, rate limits, error handling
 server/index.ts        HTTP/HTTPS server and frontend hosting
 server/pages.ts        Web-standard API handler for Cloudflare, using caller-supplied keys

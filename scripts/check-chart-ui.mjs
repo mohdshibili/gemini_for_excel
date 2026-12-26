@@ -142,6 +142,12 @@ try {
     await hasTheme('light');
     await click('[aria-label="Close dialog"]');
     await capture(`theme-light-${width}`);
+    assert.equal(await evaluate('document.querySelector(".examples").open'), false, 'Examples start collapsed');
+    await click('.examples summary');
+    await click('.starter');
+    await wait('document.querySelector(".message--assistant")?.textContent.includes("North: 10,530")');
+    assert.equal(await evaluate('document.querySelectorAll(".proposal").length'), 0, 'Comparison is read-only');
+    await click('[aria-label="New conversation"]');
     await click('[aria-label="Switch to dark theme"]');
     await hasTheme('dark');
     await send('Page.reload');
@@ -166,6 +172,9 @@ try {
     await click('[aria-label="F20: empty"]');
     await submit('Add colors');
     await wait('document.querySelector(".format-preview")');
+    assert.equal(await evaluate('document.querySelector(".proposal details").open'), false, 'Multiple formats start as compact summaries');
+    await click('.proposal details summary');
+    await wait('document.querySelector(".proposal details").open');
     await click('.proposal .primary-button');
     await wait('document.querySelector(".proposal .primary-button").textContent === "Applied"');
     assert.equal(await evaluate(`getComputedStyle(document.querySelector('[aria-label="A1: Month"]')).backgroundColor`), 'rgb(33, 91, 65)');
