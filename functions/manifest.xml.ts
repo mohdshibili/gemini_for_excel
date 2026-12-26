@@ -1,3 +1,5 @@
+import { renderManifest } from '../shared/manifest';
+
 interface ManifestContext {
   request: Request;
   env: { ASSETS: { fetch(request: Request): Promise<Response> } };
@@ -20,7 +22,6 @@ export async function onRequest({ request, env }: ManifestContext): Promise<Resp
   if (!asset.ok || !template.includes('<OfficeApp ') || !template.includes('https://localhost:3000')) {
     return new Response('Manifest unavailable. Rebuild with npm run build:pages.', { status: 500, headers: { 'Cache-Control': 'no-store' } });
   }
-  const origin = url.origin.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-  const manifest = template.replaceAll('https://localhost:3000', origin);
+  const manifest = renderManifest(template, url.origin);
   return new Response(request.method === 'HEAD' ? null : manifest, { headers });
 }

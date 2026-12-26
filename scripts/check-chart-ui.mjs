@@ -166,7 +166,11 @@ try {
     return result.result.value;
   };
   const wait = (condition) => evaluate(`new Promise((resolve, reject) => { const end = Date.now() + 15000; function check() { if (${condition}) return resolve(true); if (Date.now() > end) return reject(new Error('Condition timed out: ' + ${JSON.stringify(condition)})); requestAnimationFrame(check); } check(); })`);
-  const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const click = async (selector) => {
+    const element = `document.querySelector(${JSON.stringify(selector)})`;
+    await wait(`${element} && !${element}.disabled`);
+    await evaluate(`${element}.click()`);
+  };
   const contextMode = async (mode) => {
     await evaluate(`(() => { const control = document.querySelector('#context-mode'); control.value = ${JSON.stringify(mode)}; control.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     await wait(`!document.querySelector('.context-detail').textContent.includes('Reading sheet')`);
@@ -187,7 +191,18 @@ try {
   for (const width of [1440, 390]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height: width === 1440 ? 1000 : 844, deviceScaleFactor: 1, mobile: false });
     await send('Page.navigate', { url: process.env.CHECK_URL || 'http://localhost:3000' });
+    await wait('document.querySelector(".hero-actions a[href=\'/demo\']")');
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'Landing fits viewport');
+    await capture(`landing-${width}`);
+    await click('a[href="#examples"]');
+    await click('.example-picker button:nth-child(2)');
+    assert.equal(await evaluate('document.querySelector(".formula-result code").textContent'), '=D2*E2');
+    await click('.platform-picker button:nth-child(2)');
+    assert.ok(await evaluate('document.querySelector("#platform-guide").textContent.includes("Trusted Add-in Catalogs")'));
+    await click('.report-link');
     await wait('document.querySelector(".starter:not(:disabled)") && document.querySelector("#context-mode")');
+    assert.equal(await evaluate('document.querySelector("#prompt").value'), 'Calculate revenue from units and unit price');
+    assert.equal(await evaluate('document.querySelectorAll(".message").length'), 0, 'Example is a draft until sent');
     await mediaTheme('light');
     await click('[aria-label="Settings"]');
     await click('input[name="appearance"][value="light"]');
@@ -202,7 +217,9 @@ try {
     await click('[aria-label="New conversation"]');
     await click('[aria-label="Switch to dark theme"]');
     await hasTheme('dark');
+    const previousLoad = await evaluate('performance.timeOrigin');
     await send('Page.reload');
+    await wait(`performance.timeOrigin !== ${previousLoad}`);
     await wait('document.querySelector(".starter:not(:disabled)")');
     await hasTheme('dark');
     await capture(`theme-dark-${width}`);

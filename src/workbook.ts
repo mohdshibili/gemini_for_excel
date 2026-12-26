@@ -355,7 +355,7 @@ async function initializeWorkbook(): Promise<Workbook> {
   const excelHost = new URLSearchParams(location.search).get('host') === 'excel';
   if (!excelHost) return new DemoWorkbook();
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error('Excel did not connect. Open this add-in from Excel’s Home ribbon, or remove ?host=excel for the browser demo.')), 20000);
+    const timer = window.setTimeout(() => reject(new Error('Excel did not connect. Open this add-in from Excel’s Home ribbon, or try the browser demo below.')), 20000);
     const script = document.createElement('script');
     script.src = 'https://appsforoffice.microsoft.com/lib/1/hosted/office.js';
     script.onerror = () => { clearTimeout(timer); reject(new Error('Office.js could not load. Check your internet connection and reopen the add-in.')); };

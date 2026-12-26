@@ -18,7 +18,7 @@ Copy-Item .env.example .env
 npm run dev
 ```
 
-Open **http://localhost:3000**. To enable Gemini, either:
+Open **http://localhost:3000** for examples and installation instructions, or go straight to the [sample workbook](http://localhost:3000/demo). To enable Gemini in the workbook, either:
 
 - Open **Settings**, paste a key from [Google AI Studio](https://aistudio.google.com/apikey), choose your model, and select **Save connection**. Reopening the pane in the same profile restores both. Uncheck **Remember key on this device** before saving for a session-only key; the model is still remembered. To remove the saved key, choose **Clear key → Save connection**.
 - Set `GEMINI_API_KEY` in `.env`, then restart the server. The key remains server-side and is never bundled into the frontend.
@@ -154,6 +154,6 @@ tests/                Behavioral and mocked API tests
 
 For Cloudflare, use the Pages commands above; the native Functions handler reuses the Gemini integration and validation without running Express. Hosted chat requires each caller's own key and ignores server-wide Gemini secrets.
 
-For conventional Node hosting, the server binds to `127.0.0.1` by default. Run behind an HTTPS reverse proxy, set `HOST` appropriately, and replace all localhost manifest URLs with your deployed origin. Leave `GEMINI_API_KEY` unset for public bring-your-own-key hosting. A shared owner-paid key requires authentication and per-user quota controls. Never use a `VITE_` environment variable for an API key.
+For conventional Node hosting, the server binds to `127.0.0.1` by default. Run behind an HTTPS reverse proxy that preserves the public Host header, and set `HOST` appropriately. The landing page’s manifest download uses that HTTPS origin. Leave `GEMINI_API_KEY` unset for public bring-your-own-key hosting. A shared owner-paid key requires authentication and per-user quota controls. Never use a `VITE_` environment variable for an API key.
 
 The add-in has automated tests and a browser demo; real Gemini calls require your key, and final Office host verification requires Excel. This project is independent of Google and Microsoft.
