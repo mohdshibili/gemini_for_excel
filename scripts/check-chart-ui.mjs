@@ -46,9 +46,13 @@ const officeStub = `
   const sheet = { id: 'sheet-1', name: 'Sheet1', tables, load() {}, getRange: (address) => range(address), getUsedRangeOrNullObject: () => range('C4:G14') };
   function range(address) {
     const data = address === 'C4:G14' ? values : address === 'BI12:BO23' ? Array.from({length:12}, () => Array(7).fill('')) : [['']];
-    let stored = data;
+    let stored = data, inputs = structuredClone(data);
+    const literal = v => typeof v === 'string' && v.startsWith("'") ? v.slice(1) : v;
     return window.__officeRanges[address] ??= { address: 'Sheet1!' + address, cellCount: data.length*data[0].length, isNullObject: false,
-      get values() { return stored; }, set values(next) { stored = next; this.formulas = structuredClone(next); }, formulas: data, worksheet: sheet, load() {},
+      get values() { return stored; }, set values(next) { stored = next.map(row => row.map(literal)); inputs = structuredClone(stored); },
+      get formulas() { return inputs; }, set formulas(next) { inputs = next.map(row => row.map(literal)); stored = next.map(row => row.map(v => typeof v === 'string' && v.startsWith('=') ? 10 : literal(v))); },
+      get valueTypes() { return stored.map(row => row.map(v => v === '' ? 'Empty' : typeof v === 'number' ? 'Double' : 'String')); },
+      hasSpill: false, savedAsArray: false, getTables() { return { load() {}, items: [] }; }, getMergedAreasOrNullObject() { return { isNullObject: true }; }, worksheet: sheet, load() {},
       format: { fill: {}, font: {}, autofitColumns() {} } };
   }
   window.Excel = { createWorkbook: async base64 => { if (!window.__fileClosed) throw new Error('Export left open'); window.__openedCopy = base64; }, HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, run: async (callback) => callback({ workbook: {
@@ -117,6 +121,7 @@ try {
       }
       const sampleRows = [Array.from({length:7}, (_,i) => `Column ${i+1}`), ...Array.from({length:11}, (_,r) => Array.from({length:7}, (_,c) => r*7+c+1))];
       const advanced = {
+        'Fill selected cells': { message: 'Preview the 84 new values.', actions: [{kind:'values', range:'BI12:BO23', label:'Sales rows', cells:sampleRows}] },
         'Chart in an edited copy': { message: 'Add a note, a formula and a revenue chart.', actions: [
           {kind:'values', range:'I4', label:'Note', cells:[['=Revenue & units']]},
           {kind:'formulas', range:'I5', label:'Double revenue', cells:[['=G5*2']]},
@@ -227,6 +232,14 @@ try {
     assert.equal(await evaluate(`getComputedStyle(document.querySelector('[aria-label="A1: Month"]')).backgroundColor`), 'rgb(33, 91, 65)');
     assert.equal(await evaluate('document.querySelector("#range").value'), 'F20');
     console.log(`PASS ${width}px sample: whole sheet with one unrelated cell selected, format preview, visible colors, values preserved`);
+    await click('[aria-label="New conversation"]');
+    await submit('Calculate revenue');
+    assert.equal(await evaluate('document.querySelector(".change-report").open'), true);
+    assert.deepEqual(await evaluate('Array.from(document.querySelector(".comparison-table tbody tr").cells, c => c.textContent)'), ['F2','1890','=D2*E2']);
+    await click('.proposal .primary-button');
+    await wait('document.querySelector(".proposal .secondary-button")?.textContent.includes("Undo cell edit")');
+    await click('.proposal .secondary-button');
+    await wait('document.querySelector(".proposal .primary-button").textContent === "Undone"');
     await click('[aria-label="New conversation"]');
     for (const type of (width === 1440 ? ['column', 'bar', 'line', 'pie'] : ['column'])) {
       await submit(`Create a ${type} chart of revenue`);
@@ -346,8 +359,47 @@ try {
   await evaluate('window.__selectedAddress = "BI12:BO23"');
   await contextMode('selection');
   await wait('document.querySelector(".context-detail").textContent.includes("BI12:BO23")');
+  await submit('Fill selected cells');
+  assert.equal(await evaluate('document.querySelector(".change-report").open'), true);
+  assert.match(await evaluate('document.querySelector(".change-report summary").textContent'), /Compare 84 cell changes/);
+  assert.deepEqual(await evaluate('Array.from(document.querySelector(".comparison-table tbody tr").cells, c => c.textContent)'), ['BI12','(blank)','"Column 1"']);
+  for (let page = 1; page <= 6; page++) await click('.change-pages button:last-child');
+  assert.match(await evaluate('document.querySelector(".change-pages span").textContent'), /73–84 of 84/);
+  assert.equal(await evaluate('document.querySelector(".comparison-table tbody tr:last-child th").textContent'), 'BO23');
+  assert.equal(await evaluate('document.querySelector(".change-pages button:last-child").disabled'), true);
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+  await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 840, deviceScaleFactor: 1, mobile: false });
+  await evaluate('document.querySelector(".change-report").scrollIntoView({block:"start"})');
+  await capture('excel-cell-comparison');
+  await click('.proposal .primary-button');
+  await wait('document.querySelector(".proposal .secondary-button")?.textContent.includes("Undo cell edit")');
+  await evaluate('window.__officeRanges["BI12:BO23"].values[11][6] = 999');
+  await click('.proposal .secondary-button');
+  await wait('document.querySelector(".error-banner")?.textContent.includes("BO23 has changed")');
+  assert.equal(await evaluate('window.__officeRanges["BI12:BO23"].values[0][0]'), 'Column 1');
+  await evaluate('window.__officeRanges["BI12:BO23"].values[11][6] = 77');
+  await click('.proposal .secondary-button');
+  await wait('document.querySelector(".proposal .primary-button").textContent === "Undone"');
+  assert.equal(await evaluate('window.__officeRanges["BI12:BO23"].values.flat().every(v => v === "")'), true);
+  await submit('Fill selected cells');
+  await wait('document.querySelectorAll(".message--assistant").length === 2');
+  assert.match(requests.at(-1).history.at(-1).text, /undone/i);
+  await click('[aria-label="New conversation"]');
+  console.log('PASS Excel compare all 84 cells before Apply, conflict refusal, verified Undo, and fresh chat context');
   assert.equal(await evaluate('document.querySelector(".edit-mode input").checked'), false);
   await click('.edit-mode input');
+  await submit('Fill selected cells');
+  await wait('document.querySelector(".proposal .secondary-button")?.textContent === "Undo cell edit"');
+  await click('.proposal .secondary-button');
+  await wait('document.querySelector(".proposal .primary-button").textContent === "Undone"');
+  await click('[aria-label="New conversation"]');
+  await evaluate('const target = window.__officeRanges["BI12:BO23"]; const originals = structuredClone(target.formulas); originals[0][0] = "=5+5"; target.formulas = originals');
+  await submit('Fill selected cells');
+  assert.match(await evaluate('document.querySelector(".review-note").textContent'), /Replaces 1 existing formula/);
+  assert.equal(await evaluate('window.__officeRanges["BI12:BO23"].formulas[0][0]'), '=5+5');
+  await evaluate('window.__officeRanges["BI12:BO23"].formulas = window.__officeRanges["BI12:BO23"].formulas.map(row => row.map(() => ""))');
+  await click('[aria-label="New conversation"]');
+  console.log('PASS Auto-apply offers Undo for a cell edit and requires review before replacing an existing formula');
   failNextChat = true;
   await edit('#prompt', 'create a sample data table');
   await click('[aria-label="Send message"]');

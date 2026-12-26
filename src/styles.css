@@ -207,6 +207,16 @@ svg { flex-shrink: 0; }
 .proposal-table tbody tr:hover td { background: var(--surface-raised); }
 .proposal-actions { padding: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .report-note { padding: 8px 12px; margin: 0; color: var(--muted); font-size: 12px; }
+.change-report > summary { color: var(--green); min-height: 44px; }
+.change-report .proposal-table-scroll { max-height: none; }
+.review-note { margin: 0; padding: 10px 12px; font-size: 12px; line-height: 1.5; color: var(--ink); background: var(--surface-raised); border-inline-start: 3px solid var(--warning); }
+.comparison-table { table-layout: fixed; }
+.comparison-table th:first-child { width: 21%; white-space: normal; overflow-wrap: anywhere; }
+.comparison-table td { white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; }
+.comparison-table td:nth-child(2) { color: var(--muted); }
+.comparison-table code { font-size: 11px; }
+.blank-cell { color: var(--muted); }
+.change-pages { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .primary-button, .secondary-button { display: inline-flex; justify-content: center; align-items: center; gap: 8px; min-height: 44px; padding: 10px 14px; background: var(--green); color: var(--on-green); border-radius: 8px; font-size: 12px; text-decoration: none; font-weight: 600; }
 .primary-button:hover:not(:disabled) { background: var(--green-hover); transform: translateY(-1px); }
 .secondary-button { background: var(--pale); color: var(--green); }

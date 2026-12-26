@@ -29,7 +29,7 @@ it('queues concurrent sheet writes, rejects a stale follower, and accepts a new 
   const book = new DemoWorkbook(), before = await book.readSheet();
   const write = (n: number) => [{ label: 'Set units', kind: 'values' as const, range: 'D2', cells: [[n]] }];
   const first = book.apply(write(8), before), second = book.apply(write(9), before);
-  await expect(first).resolves.toMatchObject({ checked: 1, changed: 1, examples: [{address:'D2',before:42,after:8}] });
+  await expect(first).resolves.toMatchObject({ checked: 1, changed: 1, changes: [{address:'D2',before:42,after:8}] });
   await expect(second).rejects.toThrow('changed since');
   expect(book.data[1][3]).toBe(8);
   await expect(book.apply(write(9), await book.readSheet())).resolves.toMatchObject({ changed: 1 });
@@ -40,5 +40,5 @@ it('counts a formula-to-value replacement even when the displayed value stays th
   const source = await book.readSelection();
   await book.apply(demoAnswer('Calculate revenue', source).actions, source);
   const report = await book.apply([{kind:'values', range:'F2', label:'Fix revenue', cells:[[1890]]}], await book.readSheet());
-  expect(report).toMatchObject({ changed: 1, replacedFormulas: 1, examples: [{address:'F2',before:'=D2*E2',after:1890}] });
+  expect(report).toMatchObject({ changed: 1, replacedFormulas: 1, changes: [{address:'F2',before:'=D2*E2',after:1890}] });
 });

@@ -1,6 +1,8 @@
 import { type Action, type Cell, type CellFormat, type ChartAction, type Matrix, type Selection, MAX_CELLS, MAX_SHEET_CELLS, columnName, contains, intersects, literalCell, parseRange, sameSnapshot, selectionSchema, sourceSnapshot, validateAnswer } from '../shared/contracts';
 import { sampleData } from '../shared/sample-data';
-import { checkOtherCells, checkWrittenCells, isCellWrite, summarizeChanges, WriteQueue, type ChangeReport } from './change-report';
+import { backupCells, checkOtherCells, checkUndoTarget, checkWrittenCells, isCellWrite, summarizeChanges, WriteQueue, type CellBackup, type ChangeReport } from './change-report';
+import { captureExcelUndo, undoInExcel, UnconfirmedWrite } from './excel-undo';
+export { UnconfirmedWrite } from './excel-undo';
 export { sampleData } from '../shared/sample-data';
 
 export interface Workbook {
@@ -8,12 +10,49 @@ export interface Workbook {
   readSelection(): Promise<Selection>;
   readSheet(): Promise<Selection>;
   apply(actions: Action[], snapshot: Selection): Promise<ChangeReport>;
+  readonly undoableReport?: ChangeReport;
+  forgetUndo(): void;
+  undo(report: ChangeReport): Promise<void>;
   openEditedCopy?(actions: Action[], snapshot: Selection): Promise<ChangeReport>;
   subscribe(callback: () => void): () => void;
 }
 
-export class DemoWorkbook implements Workbook {
+// Only the most recent verified live write in this pane can be undone. A copy does
+// not touch this history. The receipt is identity-checked inside the same write lock.
+abstract class WorkbookSession {
   private writes = new WriteQueue();
+  protected lastEdit?: { report: ChangeReport; sheetId: string; blocks: CellBackup[] };
+  get undoableReport() { return this.lastEdit?.report; }
+  forgetUndo() { this.lastEdit = undefined; }
+  protected withWriteLock<T>(work: () => Promise<T>) { return this.writes.run(work); }
+  protected abstract applyPlan(actions: Action[], snapshot: Selection, blocks: CellBackup[]): Promise<boolean>;
+  protected abstract restoreCells(sheetId: string, blocks: CellBackup[]): Promise<void>;
+  apply(actions: Action[], snapshot: Selection) {
+    return this.withWriteLock(async () => {
+      validateAnswer({ message: 'Apply', actions }, snapshot);
+      const blocks = actions.every(isCellWrite) ? backupCells(actions, snapshot) : [];
+      const reversible = await this.applyPlan(actions, snapshot, blocks);
+      const report = summarizeChanges(actions, snapshot, blocks);
+      if (reversible && blocks.length && report.changed) this.lastEdit = { report, sheetId: snapshot.sheetId, blocks };
+      return report;
+    });
+  }
+  undo(report: ChangeReport) {
+    return this.withWriteLock(async () => {
+      const edit = this.lastEdit;
+      if (!edit || edit.report !== report) throw new Error('Only the latest applied cell edit in this pane can be undone.');
+      try { await this.restoreCells(edit.sheetId, edit.blocks); }
+      catch (error) {
+        if (error instanceof UnconfirmedWrite) this.lastEdit = undefined;
+        throw error;
+      }
+      this.lastEdit = undefined;
+    });
+  }
+}
+
+export class DemoWorkbook extends WorkbookSession implements Workbook {
+  private formulaCells = new Set<string>();
   mode = 'demo' as const;
   data: Matrix = structuredClone(sampleData);
   formulas: Matrix = structuredClone(sampleData);
@@ -30,7 +69,7 @@ export class DemoWorkbook implements Workbook {
     this.address = `${columnName(r.startCol)}${r.startRow + 1}${r.rows * r.cols === 1 ? '' : `:${columnName(r.endCol)}${r.endRow + 1}`}`;
     this.changed();
   }
-  reset() { this.data = structuredClone(sampleData); this.formulas = structuredClone(sampleData); this.charts = []; this.tables = []; this.formats.clear(); this.address = 'A1:F9'; this.changed(); }
+  reset() { this.lastEdit = undefined; this.formulaCells.clear(); this.data = structuredClone(sampleData); this.formulas = structuredClone(sampleData); this.charts = []; this.tables = []; this.formats.clear(); this.address = 'A1:F9'; this.changed(); }
   private snapshot(address: string): Selection {
     const r = parseRange(address);
     const slice = (matrix: Matrix) => Array.from({ length: r.rows }, (_, row) => Array.from({ length: r.cols }, (_, col) => matrix[row + r.startRow]?.[col + r.startCol] ?? ''));
@@ -45,9 +84,31 @@ export class DemoWorkbook implements Workbook {
     const address = top === Infinity ? 'A1' : `${columnName(left)}${top + 1}:${columnName(right)}${bottom + 1}`;
     return selectionSchema.parse({ ...this.snapshot(address), scope: 'sheet' });
   }
-  apply(actions: Action[], snapshot: Selection) { return this.writes.run(() => this.applyPlan(actions, snapshot)); }
-  private async applyPlan(actions: Action[], snapshot: Selection) {
-    validateAnswer({ message: 'Apply', actions }, snapshot);
+  private flags(address: string, cells: Matrix) {
+    const range = parseRange(address);
+    return cells.map((row, r) => row.map((_, c) => this.formulaCells.has(`${range.startRow + r}:${range.startCol + c}`)));
+  }
+  private put(row: number, col: number, input: Cell, formula: boolean) {
+    this.data[row] ??= Array<Cell>(6).fill('');
+    this.formulas[row] ??= Array<Cell>(6).fill('');
+    const key = `${row}:${col}`;
+    if (formula) this.formulaCells.add(key); else this.formulaCells.delete(key);
+    this.formulas[row][col] = input;
+    const product = formula && typeof input === 'string' ? /^=D(\d+)\*E\1$/i.exec(input) : null;
+    this.data[row][col] = product ? Number(this.data[Number(product[1]) - 1]?.[3] || 0) * Number(this.data[Number(product[1]) - 1]?.[4] || 0) : input;
+  }
+  protected async restoreCells(_sheetId: string, blocks: CellBackup[]) {
+    for (const block of blocks) {
+      const current = this.snapshot(block.written.range);
+      checkUndoTarget(block, current.values, current.formulas, this.flags(block.written.range, current.formulas));
+    }
+    for (const block of blocks) {
+      const range = parseRange(block.written.range);
+      block.formulas.forEach((row, r) => row.forEach((input, c) => this.put(range.startRow + r, range.startCol + c, input, block.wasFormula[r][c])));
+    }
+    this.changed();
+  }
+  protected async applyPlan(actions: Action[], snapshot: Selection, blocks: CellBackup[]) {
     if (actions.some(action => action.kind === 'pivot')) throw new Error('Open the add-in in Excel to create a native PivotTable. The browser sample only previews the layout.');
     // Compare pinned cells, not the user's current selection.
     const current = snapshot.scope === 'sheet' ? await this.readSheet() : this.snapshot(snapshot.address);
@@ -57,6 +118,8 @@ export class DemoWorkbook implements Workbook {
       if (range.endRow >= 20 || range.endCol >= 6) throw new Error('The browser sample supports A1:F20. Open the add-in in Excel for a full-size worksheet.');
       if (action.kind === 'table' && this.tables.some(table => intersects(parseRange(table), range))) throw new Error('An existing table overlaps this destination. Choose empty cells or update the existing table.');
     }
+    for (const block of blocks) block.wasFormula = this.flags(block.written.range, block.formulas);
+    this.lastEdit = undefined;
     for (const [index, action] of actions.entries()) {
       if (action.kind === 'pivot') continue; // Preflight above rejects the entire plan in the demo.
       if (action.kind === 'table') { this.tables.push(action.range); continue; }
@@ -72,15 +135,7 @@ export class DemoWorkbook implements Workbook {
         }
         continue;
       }
-      action.cells.forEach((row, ri) => row.forEach((value, ci) => {
-        const rowIndex = r.startRow + ri;
-        const colIndex = r.startCol + ci;
-        this.data[rowIndex] ??= Array<Cell>(6).fill('');
-        this.formulas[rowIndex] ??= Array<Cell>(6).fill('');
-        this.formulas[rowIndex][colIndex] = value;
-        const product = action.kind === 'formulas' && typeof value === 'string' ? /^=D(\d+)\*E\1$/i.exec(value) : null;
-        this.data[rowIndex][colIndex] = product ? Number(this.data[Number(product[1]) - 1]?.[3] || 0) * Number(this.data[Number(product[1]) - 1]?.[4] || 0) : value;
-      }));
+      action.cells.forEach((row, ri) => row.forEach((value, ci) => this.put(r.startRow + ri, r.startCol + ci, value, action.kind === 'formulas')));
     }
     for (const action of actions.filter(isCellWrite)) {
       const { values, formulas } = this.snapshot(action.range);
@@ -88,7 +143,7 @@ export class DemoWorkbook implements Workbook {
     }
     checkOtherCells(snapshot, actions, this.snapshot(snapshot.address).formulas);
     this.changed();
-    return summarizeChanges(actions, snapshot);
+    return true;
   }
 }
 
@@ -134,14 +189,13 @@ function applyFormat(target: Excel.Range, format: CellFormat, address: string) {
   if (format.autofitColumns) target.format.autofitColumns();
 }
 
-export class ExcelWorkbook implements Workbook {
+export class ExcelWorkbook extends WorkbookSession implements Workbook {
   mode = 'excel' as const;
-  private writes = new WriteQueue();
-  private withWriteLock<T>(work: () => Promise<T>): Promise<T> {
+  protected withWriteLock<T>(work: () => Promise<T>): Promise<T> {
     const url = Office.context.document?.url;
-    return this.writes.run(async () => url && globalThis.navigator?.locks ? await navigator.locks.request(`gemini-workbook:${url.split(/[?#]/)[0]}`, work) : await work());
+    return super.withWriteLock(async () => url && globalThis.navigator?.locks ? await navigator.locks.request(`gemini-workbook:${url.split(/[?#]/)[0]}`, work) : await work());
   }
-  apply(actions: Action[], snapshot: Selection) { return this.withWriteLock(() => this.applyPlan(actions, snapshot)); }
+  protected restoreCells(sheetId: string, blocks: CellBackup[]) { return undoInExcel(sheetId, blocks); }
   openEditedCopy(actions: Action[], snapshot: Selection) {
     return this.withWriteLock(async () => {
       validateAnswer({ message: 'Open edited copy', actions }, snapshot);
@@ -177,15 +231,14 @@ export class ExcelWorkbook implements Workbook {
     Office.context.document.addHandlerAsync(Office.EventType.DocumentSelectionChanged, handler);
     return () => { Office.context.document.removeHandlerAsync(Office.EventType.DocumentSelectionChanged, { handler }); };
   }
-  private async applyPlan(actions: Action[], snapshot: Selection) {
-    validateAnswer({ message: 'Apply', actions }, snapshot);
+  protected async applyPlan(actions: Action[], snapshot: Selection, blocks: CellBackup[]) {
     if (actions.some((action) => action.kind === 'chart') && !Office.context.requirements.isSetSupported('ExcelApi', '1.7')) {
       throw new Error('Creating charts requires ExcelApi 1.7. Update Excel or open the workbook in Excel on the web.');
     }
     if (actions.some(action => action.kind === 'pivot') && !Office.context.requirements.isSetSupported('ExcelApi', '1.8')) {
       throw new Error('Creating a PivotTable requires ExcelApi 1.8. Update Excel or open the workbook in Excel on the web.');
     }
-    await Excel.run(async (context) => {
+    return Excel.run(async (context) => {
       const sheet = context.workbook.worksheets.getItem(snapshot.sheetId);
       let current: Selection;
       if (snapshot.scope === 'sheet') current = await sheetSnapshot(context, sheet);
@@ -227,6 +280,8 @@ export class ExcelWorkbook implements Workbook {
           }
         }
       }
+      let reversible = await captureExcelUndo(context, sheet, blocks);
+      this.lastEdit = undefined;
       let chartIndex = 0;
       for (const action of actions) {
         if (action.kind === 'pivot') {
@@ -270,23 +325,24 @@ export class ExcelWorkbook implements Workbook {
       try {
         const reads = actions.filter(isCellWrite).map(action => {
           const range = sheet.getRange(action.range);
-          range.load('values,formulas');
+          range.load(reversible ? 'values,formulas,hasSpill,savedAsArray,valueTypes' : 'values,formulas');
           return { action, range };
         });
         const sharedRange = sheet.getRange(snapshot.address);
         sharedRange.load('formulas');
         await context.sync();
-        for (const { action, range } of reads) checkWrittenCells(action, range.values, range.formulas);
+        for (const { action, range } of reads) {
+          checkWrittenCells(action, range.values, range.formulas);
+          if (reversible && (range.hasSpill !== false || range.savedAsArray !== false || range.valueTypes.some(row => row.some(type => type === 'RichValue' || type === 'Unknown')))) reversible = false;
+        }
         checkOtherCells(snapshot, actions, sharedRange.formulas);
       } catch (error) {
         throw new UnconfirmedWrite(`Excel accepted the write, but verification failed. ${error instanceof Error ? error.message : ''} Check the workbook before asking again.`);
       }
+      return reversible;
     });
-    return summarizeChanges(actions, snapshot);
   }
 }
-
-export class UnconfirmedWrite extends Error {}
 
 let connection: Promise<Workbook> | undefined;
 

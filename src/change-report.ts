@@ -7,28 +7,60 @@ export interface ChangeReport {
   checked: number;
   changed: number;
   replacedFormulas: number;
-  examples: { address: string; before: Cell; after: Cell }[];
+  possiblyReplacesFormula: boolean;
+  changes: { address: string; before: Cell; after: Cell; beforeFormula: boolean; afterFormula: boolean }[];
+}
+
+export type CellBackup = { written: CellWrite; values: Matrix; formulas: Matrix; wasFormula: boolean[][] };
+
+export function isFormulaInput(input: Cell, value: Cell) {
+  return typeof input === 'string' && input.startsWith('=') && input !== value;
+}
+
+// The apply preflight proves destinations outside a whole-sheet snapshot were empty.
+export function backupCells(writes: CellWrite[], snapshot: Selection): CellBackup[] {
+  const source = parseRange(snapshot.address);
+  return writes.map(written => {
+    const target = parseRange(written.range);
+    const slice = (matrix: Matrix) => written.cells.map((row, r) => row.map((_, c) =>
+      matrix[target.startRow - source.startRow + r]?.[target.startCol - source.startCol + c] ?? ''));
+    const values = slice(snapshot.values), formulas = slice(snapshot.formulas);
+    return { written, values, formulas, wasFormula: formulas.map((row, r) => row.map((v, c) => isFormulaInput(v, values[r][c]))) };
+  });
 }
 
 // Compare contents, not calculated results: a formula returning 5 is different from a literal 5.
-export function summarizeChanges(actions: Action[], snapshot: Selection): ChangeReport {
+export function summarizeChanges(actions: Action[], snapshot: Selection, backups?: CellBackup[]): ChangeReport {
   const source = parseRange(snapshot.address);
-  const report: ChangeReport = { checked: 0, changed: 0, replacedFormulas: 0, examples: [] };
+  const report: ChangeReport = { checked: 0, changed: 0, replacedFormulas: 0, possiblyReplacesFormula: false, changes: [] };
   for (const action of actions.filter(isCellWrite)) {
     const start = parseRange(action.range);
+    const flags = backups?.find(block => block.written === action)?.wasFormula;
     action.cells.forEach((cells, r) => cells.forEach((after, c) => {
       const row = start.startRow + r, col = start.startCol + c;
       const before = snapshot.formulas[row - source.startRow]?.[col - source.startCol] ?? '';
       const value = snapshot.values[row - source.startRow]?.[col - source.startCol] ?? '';
-      const wasFormula = typeof before === 'string' && before.startsWith('=') && before !== value;
+      const wasFormula = flags?.[r][c] ?? isFormulaInput(before, value);
+      // Without native metadata a literal '=A1' and a formula returning its own
+      // spelling are indistinguishable. Do not automatically overwrite either.
+      if (!flags && action.kind === 'values' && typeof before === 'string' && before.startsWith('=') && before === value) report.possiblyReplacesFormula = true;
       report.checked++;
       if (before === after && wasFormula === (action.kind === 'formulas')) return;
       if (wasFormula && action.kind === 'values') report.replacedFormulas++;
       report.changed++;
-      if (report.examples.length < 8) report.examples.push({ address: `${columnName(col)}${row + 1}`, before, after });
+      report.changes.push({ address: `${columnName(col)}${row + 1}`, before, after, beforeFormula: wasFormula, afterFormula: action.kind === 'formulas' });
     }));
   }
   return report;
+}
+
+export function checkUndoTarget(block: CellBackup, values: Matrix, formulas: Matrix, formulaFlags: boolean[][]) {
+  const start = parseRange(block.written.range);
+  block.written.cells.forEach((row, r) => row.forEach((expected, c) => {
+    const input = formulas[r]?.[c], value = values[r]?.[c];
+    if (input === expected && (block.written.kind === 'formulas' ? formulaFlags[r][c] : !formulaFlags[r][c] && value === expected)) return;
+    throw new Error(`Cannot undo: ${columnName(start.startCol + c)}${start.startRow + r + 1} has changed since Gemini wrote it. No cells were restored.`);
+  }));
 }
 
 export function checkWrittenCells(action: CellWrite, values: Matrix, formulas: Matrix): void {
