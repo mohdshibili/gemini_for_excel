@@ -1,0 +1,54 @@
+{
+  "name": "gemini-excel-add-in",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch server/index.ts",
+    "build": "tsc --noEmit && vite build",
+    "start": "tsx server/index.ts --production",
+    "test": "vitest run",
+    "certs": "office-addin-dev-certs install",
+    "validate:manifest": "office-addin-manifest validate manifest.xml",
+    "sideload": "office-addin-debugging start manifest.xml desktop --dev-server-port 3000",
+    "unsideload": "office-addin-debugging stop manifest.xml",
+    "package:share": "npm run build && powershell -NoProfile -File scripts/package-share.ps1",
+    "build:pages": "npm run build && node scripts/prepare-pages.mjs",
+    "check:pages": "wrangler pages functions build --outdir .wrangler/pages-check",
+    "smoke:pages": "node scripts/check-pages.mjs",
+    "dev:pages": "npm run build:pages && wrangler pages dev dist --port 8788",
+    "deploy:pages": "npm run build:pages && wrangler pages deploy dist --branch main"
+  },
+  "dependencies": {
+    "@fontsource/dm-sans": "^5.2.6",
+    "dotenv": "^16.6.1",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.1.0",
+    "lucide-react": "^0.468.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "recharts": "^3.11.3",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/node": "^22.18.0",
+    "@types/office-js": "^1.0.540",
+    "@types/react": "^19.1.13",
+    "@types/react-dom": "^19.1.9",
+    "@types/supertest": "^6.0.3",
+    "@vitejs/plugin-react": "^5.0.3",
+    "office-addin-debugging": "^7.0.1",
+    "office-addin-dev-certs": "^2.0.0",
+    "office-addin-manifest": "^3.0.1",
+    "supertest": "^7.1.4",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2",
+    "vite": "^7.1.7",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "gemini-excel-add-in",
+  "pages_build_output_dir": "./dist",
+  "compatibility_date": "2026-12-17",
+  "send_metrics": false,
+  "vars": {
+    "GEMINI_MODEL": "gemini-helium"
+  }
+}

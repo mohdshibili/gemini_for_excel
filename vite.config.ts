@@ -1,0 +1,8 @@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  server: { watch: { ignored: ['**/.taste-skill/**', '**/.wrangler/**'] } },
+  build: { target: 'es2022' },
+});
