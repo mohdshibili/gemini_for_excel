@@ -1,4 +1,4 @@
-import { type Action, type Cell, type CellFormat, type ChartAction, type Matrix, type Selection, MAX_CELLS, MAX_SHEET_CELLS, columnName, contains, intersects, literalCell, parseRange, sameSnapshot, selectionSchema, sourceSnapshot, validateAnswer } from '../shared/contracts';
+import { type Action, type Cell, type CellFormat, type ChartAction, type Matrix, type Selection, MAX_CELLS, MAX_SHEET_CELLS, columnName, contains, excelLiteral, intersects, parseRange, sameSnapshot, selectionSchema, sourceSnapshot, validateAnswer } from '../shared/contracts';
 import { sampleData } from '../shared/sample-data';
 import { backupCells, checkOtherCells, checkUndoTarget, checkWrittenCells, isCellWrite, summarizeChanges, WriteQueue, type CellBackup, type ChangeReport } from './change-report';
 import { captureExcelUndo, undoInExcel, UnconfirmedWrite } from './excel-undo';
@@ -337,7 +337,7 @@ export class ExcelWorkbook extends WorkbookSession implements Workbook {
         const target = sheet.getRange(action.range);
         if (action.kind === 'format') applyFormat(target, action.format, action.range);
         else if (action.kind === 'formulas') target.formulas = action.cells;
-        else target.values = action.cells.map((row) => row.map(literalCell));
+        else target.values = action.cells.map(row => row.map(excelLiteral));
       }
       try { await context.sync(); }
       catch { throw new UnconfirmedWrite('Excel could not confirm all changes. Check the target cells, tables, charts and any new worksheets before making a new request; some changes may have applied.'); }
@@ -350,9 +350,21 @@ export class ExcelWorkbook extends WorkbookSession implements Workbook {
         const sharedRange = sheet.getRange(snapshot.address);
         sharedRange.load('formulas');
         await context.sync();
+        const formulaChecks: { address: string; flag: Excel.FunctionResult<boolean> }[] = [];
         for (const { action, range } of reads) {
-          checkWrittenCells(action, range.values, range.formulas);
+          checkWrittenCells(action, range.values, range.formulas, (r, c, address) => {
+            if (!Office.context.requirements.isSetSupported('ExcelApi', '1.2')) throw new Error(`Excel could not confirm that ${address} contains a formula.`);
+            const flag = context.workbook.functions.isFormula(range.getCell(r, c));
+            flag.load('value');
+            formulaChecks.push({ address, flag });
+          });
           if (reversible && (range.hasSpill !== false || range.savedAsArray !== false || range.valueTypes.some(row => row.some(type => type === 'RichValue' || type === 'Unknown')))) reversible = false;
+        }
+        if (formulaChecks.length) {
+          await context.sync();
+          for (const { address, flag } of formulaChecks) {
+            if (flag.value !== true) throw new Error(`Excel did not store a formula in ${address}. Check whether the cell is formatted as Text.`);
+          }
         }
         checkOtherCells(snapshot, actions, sharedRange.formulas);
       } catch (error) {

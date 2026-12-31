@@ -55,6 +55,37 @@ describe('Worksheet programs', () => {
     await expect(program(script.replace('autofitColumns:true', "autofitColumns:'yes'"))).rejects.toThrow();
   });
 
+  it('repairs date strings and currency-formatted formula text before proposing a 20-row sales table', async () => {
+    const headers = ['Date', 'Zone', 'Sales Person', 'Category', 'Type', 'Payment Type', 'Unit Price', 'Quantity', 'Total'];
+    const inputs = Array.from({ length: 20 }, (_, i) => ['North', 'Alex', 'Office', 'Retail', 'Card', 1200 + i, 2]);
+    const cells = [headers, ...inputs.map((row, i) => [`2023-01-${String(i + 2).padStart(2, '0')}`, ...row, `=G${i + 2}*H${i + 2}`])];
+    const first = { message: 'Sales data', actions: [{ kind: 'table', startCell: 'A1', cells },
+      { kind: 'format', range: 'I2:I21', format: { numberFormat: '$#,##0.00' } }] };
+    const repair = { message: 'Sales with calculated totals', script: `write([${JSON.stringify(headers)}]);
+      writeFormulas(Array.from({length:20}, (_,i) => ['=DATE(2023,1,'+(i+2)+')']),1,0);
+      write(${JSON.stringify(inputs)},1,1);
+      writeFormulas(Array.from({length:20}, (_,i) => ['=G'+(i+2)+'*H'+(i+2)]),1,8);
+      table('A1:I21'); format('A2:A21',{numberFormat:'yyyy-mm-dd',autofitColumns:true}); format('I2:I21',{numberFormat:'$#,##0.00'});` };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(reply(first)).mockResolvedValueOnce(reply(repair));
+    const { actions } = await generateAnswer({ selection: emptySheet, prompt: 'Create a 20-row sales table with dates and totals', history: [] }, 'test', 'gemini-test', signal, fetcher);
+    const reason = JSON.parse(JSON.parse(String(fetcher.mock.calls[1][1]?.body)).input).validation_feedback.reason;
+    expect(reason).toContain('A2 is date text');
+    expect(reason).toContain('I2 contains formula text');
+    expect(actions[1]).toMatchObject({ kind: 'formulas', range: 'A2:A21', cells: inputs.map((_, i) => [`=DATE(2023,1,${i + 2})`]) });
+    expect(actions[3]).toMatchObject({ kind: 'formulas', range: 'I2:I21', cells: inputs.map((_, i) => [`=G${i + 2}*H${i + 2}`]) });
+    expect(actions[4]).toMatchObject({ kind: 'table', range: 'A1:I21' });
+  });
+
+  it('preserves existing table data and explicitly requested text at an offset address', async () => {
+    const grid = [['Date', 'Total'], ['1/2/2023', '=G2*H2']];
+    const existing: Selection = { ...snapshot, address: 'BI12:BJ13', values: grid, formulas: grid };
+    await expect(program(`table(sheet.address)`, existing)).resolves.toMatchObject({ actions: [{ kind: 'table' }] });
+    const mixed = `write(${JSON.stringify(grid)}); table('BI12:BJ13'); format('BI13:BJ13',{numberFormat:'@'});`;
+    expect((await program(mixed)).actions[0]).toMatchObject({ kind: 'values', cells: grid });
+    await expect(program(mixed + `format('BJ13',{numberFormat:'$#,##0.00'});`)).rejects.toThrow('BJ13 contains formula text');
+    await expect(program(`write([['Formula example'],['=G2*H2']]); table('BI12:BI13');`)).resolves.toMatchObject({ actions: [{ kind: 'values' }, { kind: 'table' }] });
+  });
+
   it('expands an anchored data table into a validated write and native table, keeping the supplied caption', async () => {
     const request = { selection: snapshot, prompt: 'Make a small inventory table', history: [] };
     const cells = [['Item', 'Quantity'], ['Pens', 4]];

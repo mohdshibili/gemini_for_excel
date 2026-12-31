@@ -6,7 +6,11 @@ import { handlePagesApi } from '../server/pages';
 
 afterEach(() => vi.unstubAllGlobals());
 
-// Office returns literals in both values and formulas, without the text-entry apostrophe.
+// Representative General-format conversions by Excel's values setter. A leading
+// text-entry apostrophe suppresses conversion; the apostrophe isn't read back.
+const generalFormat = new Map<string, string | number | boolean>([
+  ['2023-01-02', 44928], ['1/2/2023', 44928], ['00123', 123], ['TRUE', true],
+]);
 function cellContents(initial: Matrix = []) {
   let values = structuredClone(initial), formulas = structuredClone(initial);
   const sent = vi.fn();
@@ -14,7 +18,7 @@ function cellContents(initial: Matrix = []) {
     sent, load: vi.fn(), get values() { return values; }, get formulas() { return formulas; },
     set values(matrix: Matrix) {
       sent(matrix);
-      values = matrix.map(row => row.map(v => typeof v === 'string' && v.startsWith("'") ? v.slice(1) : v));
+      values = matrix.map(row => row.map(v => typeof v !== 'string' ? v : v.startsWith("'") ? v.slice(1) : generalFormat.get(v) ?? v));
       formulas = structuredClone(values);
     },
     set formulas(matrix: Matrix) { formulas = matrix; },
@@ -128,6 +132,19 @@ describe('Office.js writes', () => {
     expect(mock.target.sent).toHaveBeenCalledWith([["'=not_a_formula"]]);
     expect(mock.target.values).toEqual([['=not_a_formula']]);
     expect(mock.sync).toHaveBeenCalledTimes(3);
+  });
+  it('verifies the exact types in a new table even when Excel would normally convert its text', async () => {
+    const blank = Array.from({ length: 3 }, () => Array<string>(6).fill(''));
+    const mock = host(blank, 'A1:F3');
+    const book = new ExcelWorkbook(), before = await book.readSelection();
+    const cells = [['Date as supplied', 'ID', 'Label', 'Note', 'Active', 'Amount'],
+      ['2023-01-02', '00123', 'TRUE', '=example', true, 42],
+      ['1/2/2023', 123, "'quoted", '', false, 0]];
+    const report = await book.apply([{ kind: 'values', range: before.address, label: 'Write records', cells },
+      { kind: 'table', range: before.address, label: 'Create table' }], before);
+    expect(report.checked).toBe(18);
+    expect(mock.original.values).toEqual(cells);
+    expect(mock.sheet.tables.add).toHaveBeenCalledExactlyOnceWith(mock.original, true);
   });
   it('writes intentional formulas through the formula API', async () => {
     const mock = host();

@@ -1,4 +1,4 @@
-import { columnName, parseRange, type Cell } from '../shared/contracts';
+import { columnName, excelLiteral, parseRange, type Cell } from '../shared/contracts';
 import { checkUndoTarget, isFormulaInput, type CellBackup } from './change-report';
 
 export class UnconfirmedWrite extends Error {}
@@ -75,7 +75,7 @@ export async function undoInExcel(sheetId: string, blocks: CellBackup[]) {
         // The formulas setter accepts a mixed rectangle. Quote all nonempty text constants,
         // including date-like text, leading zeroes, apostrophes and formula-looking literals.
         range.formulas = block.formulas.map((row, r) => row.map((input: Cell, c) =>
-          !block.wasFormula[r][c] && typeof input === 'string' && input !== '' ? `'${input}` : input));
+          block.wasFormula[r][c] ? input : excelLiteral(input)));
       }
       await context.sync();
       const restored = await readTargets(context, sheet, blocks);

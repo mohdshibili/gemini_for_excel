@@ -254,7 +254,13 @@ export function validateAnswer(input: unknown, selection: Selection | null): Ans
   return answer;
 }
 
-// Range.values also interprets leading =, + and - as formulas. Explicitly escape text.
+// Preserve strings through Excel's input parser, including dates, IDs with leading
+// zeroes and formula-looking text. An empty string must still clear the cell.
+export function excelLiteral(value: Cell): Cell {
+  return typeof value === 'string' && value !== '' ? `'${value}` : value;
+}
+
+// CSV has no cell types: protect formula-like text without prefixing every string in the file.
 export function literalCell(value: Cell): Cell {
   return typeof value === 'string' && /^[=+\-@']/.test(value) ? `'${value}` : value;
 }

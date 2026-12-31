@@ -55,6 +55,19 @@ it('refuses an intervening native formula whose spelling and displayed result ma
   expect(range.values[0][0]).toBe(1);
 });
 
+it('distinguishes a verified native formula from identical text when Excel echoes its spelling', async () => {
+  const formula = '=A2*2';
+  const genuine = excelFixture();
+  const action = { kind: 'formulas' as const, label: 'Calculate', range: genuine.snapshot.address, cells: [Array(5).fill(formula)] };
+  genuine.recalculate(formula);
+  await expect(genuine.book.apply([action], { ...genuine.snapshot, values: genuine.range.values })).resolves.toMatchObject({ checked: 5 });
+
+  const text = excelFixture();
+  Object.defineProperty(text.range, 'formulas', { ...Object.getOwnPropertyDescriptor(text.range, 'formulas'), set(matrix: Matrix) { text.range.values = matrix; } });
+  await expect(text.book.apply([action], text.snapshot)).rejects.toThrow('Excel did not store a formula in A1');
+  expect(text.book.undoableReport).toBeUndefined();
+});
+
 it('keeps normal Apply available for older Excel and special ranges without offering a lossy undo', async () => {
   const old = excelFixture(); old.supported.mockReturnValue(false);
   await old.write(); expect(old.book.undoableReport).toBeUndefined();

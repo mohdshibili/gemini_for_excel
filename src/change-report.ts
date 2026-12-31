@@ -63,12 +63,19 @@ export function checkUndoTarget(block: CellBackup, values: Matrix, formulas: Mat
   }));
 }
 
-export function checkWrittenCells(action: CellWrite, values: Matrix, formulas: Matrix): void {
+export function checkWrittenCells(action: CellWrite, values: Matrix, formulas: Matrix, confirmFormula?: (row: number, col: number, address: string) => void): void {
   const start = parseRange(action.range);
   action.cells.forEach((row, r) => row.forEach((expected, c) => {
     const formula = formulas[r]?.[c], value = values[r]?.[c];
     const matches = action.kind === 'formulas' ? formula === expected : value === expected && formula === value;
-    if (!matches) throw new Error(`The contents of ${columnName(start.startCol + c)}${start.startRow + r + 1} did not match the proposed ${action.kind === 'formulas' ? 'formula' : 'value'}.`);
+    const address = `${columnName(start.startCol + c)}${start.startRow + r + 1}`;
+    if (!matches) {
+      const typeDetail = action.kind === 'values' && typeof value !== typeof expected ? ` Expected ${typeof expected}; Excel returned ${typeof value}.` : '';
+      throw new Error(`The contents of ${address} did not match the proposed ${action.kind === 'formulas' ? 'formula' : 'value'}.${typeDetail}`);
+    }
+    // Range.formulas also echoes literal text. If the result equals the proposed
+    // formula's spelling, only Excel's formula metadata can confirm what was stored.
+    if (action.kind === 'formulas' && value === expected) confirmFormula?.(r, c, address);
   }));
 }
 
