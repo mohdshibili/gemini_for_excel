@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { Cell } from '../shared/contracts';
+import { parseRange, type Cell } from '../shared/contracts';
 import type { ChangeReport } from './change-report';
 
 const pageSize = 12;
@@ -10,7 +10,7 @@ function content(value: Cell, formula: boolean) {
   return typeof value === 'string' ? JSON.stringify(value) : String(value);
 }
 
-export function CellComparison({ report, sheet, verified, expanded }: { report: ChangeReport; sheet: string; verified: boolean; expanded: boolean }) {
+export function CellComparison({ report, sheet, verified, expanded, displayDate }: { report: ChangeReport; sheet: string; verified: boolean; expanded: boolean; displayDate: (value: Cell, row: number, col: number) => string | undefined }) {
   const [page, setPage] = useState(0);
   const heading = useRef<HTMLElement>(null);
   const goTo = (next: number) => {
@@ -25,9 +25,12 @@ export function CellComparison({ report, sheet, verified, expanded }: { report: 
     {report.changed > 0 && <div className="proposal-table-scroll"><table className="proposal-table comparison-table">
       <caption className="sr-only">{sheet}: changes {start + 1} to {end} of {report.changed}</caption>
       <thead><tr><th scope="col">Cell</th><th scope="col">Before</th><th scope="col">{verified ? 'After' : 'Proposed'}</th></tr></thead>
-      <tbody>{report.changes.slice(start, end).map(change => <tr key={change.address}>
-        <th scope="row">{change.address}</th><td className={change.beforeFormula ? 'formula-cell' : undefined}>{content(change.before, change.beforeFormula)}</td><td className={change.afterFormula ? 'formula-cell' : undefined}>{content(change.after, change.afterFormula)}</td>
-      </tr>)}</tbody>
+      <tbody>{report.changes.slice(start, end).map(change => {
+        const { startRow, startCol } = parseRange(change.address);
+        return <tr key={change.address}>
+          <th scope="row">{change.address}</th><td className={change.beforeFormula ? 'formula-cell' : undefined}>{content(change.before, change.beforeFormula)}</td><td className={change.afterFormula ? 'formula-cell' : undefined}>{displayDate(change.after, startRow, startCol) ?? content(change.after, change.afterFormula)}</td>
+        </tr>;
+      })}</tbody>
     </table></div>}
     {report.changed > pageSize && <div className="change-pages">
       <button className="text-button" disabled={page === 0} onClick={() => goTo(page - 1)}>Previous</button>

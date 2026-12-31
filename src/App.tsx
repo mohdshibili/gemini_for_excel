@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowDownToLine, ArrowRight, ArrowUp, Asterisk, ChartColumn, Check, CheckCheck, ChevronDown, Copy, ExternalLink, FileSpreadsheet, Grid2X2, KeyRound, LoaderCircle, MessageSquarePlus, Monitor, Moon, RotateCcw, Settings2, ShieldCheck, Square, Sun, Table2, WandSparkles, X } from 'lucide-react';
-import { type Answer, type CellFormat, type ChatRequest, type ContextMode, type Selection, DEFAULT_MODEL, MAX_REQUEST_BYTES, columnName, literalCell, modelIdSchema, parseRange, sourceSnapshot } from '../shared/contracts';
+import { type Answer, type Cell, type CellFormat, type ChatRequest, type ContextMode, type Selection, DEFAULT_MODEL, MAX_REQUEST_BYTES, columnName, literalCell, modelIdSchema, parseRange, sourceSnapshot } from '../shared/contracts';
+import { calendarDate } from '../shared/excel-dates';
 import { connectWorkbook, DemoWorkbook, UnconfirmedWrite, type Workbook } from './workbook';
 import { needsFormulaReview } from './auto-apply';
-import { isCellWrite, summarizeChanges, type ChangeReport } from './change-report';
+import { isCellWrite, summarizeChanges, type CellWrite, type ChangeReport } from './change-report';
 import { CellComparison } from './CellComparison';
 import { agentExample, demoAnswer } from './demo';
 import { runWorksheetTask } from './worksheet-task';
@@ -13,7 +14,7 @@ import { workbookExamples } from './examples';
 import { FORMULA_FILL, FORMULA_TEXT } from './formula-highlight';
 import './styles.css';
 
-type Message = { id: string; role: 'user' | 'assistant'; text: string; answer?: Answer; snapshot?: Selection | null; sample?: boolean; applied?: boolean; editedCopy?: boolean; undone?: boolean; preview?: ChangeReport; report?: ChangeReport; unconfirmed?: boolean; reviewNote?: string; step?: number; stopped?: string };
+type Message = { id: string; role: 'user' | 'assistant'; text: string; answer?: Answer; snapshot?: Selection | null; sample?: boolean; applied?: boolean; editedCopy?: boolean; undone?: boolean; preview?: ChangeReport; report?: ChangeReport; unconfirmed?: string; reviewNote?: string; step?: number; stopped?: string };
 const ChartPreview = lazy(() => import('./ChartPreview'));
 const sheetExamples = ['Summarize this data', 'Create a chart', 'Add colors'];
 const generalExamples = ['When should I use XLOOKUP?', 'Explain absolute cell references'];
@@ -127,7 +128,7 @@ export function App() {
     if (!text || !workbook || requestBusy.current || writeBusy.current || !configReady) return;
     if (!hasKey && workbook.mode === 'excel') { setSettings(true); setError('Connect your Gemini API key to start.'); return; }
     requestBusy.current = true;
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setNotice('');
     let snapshot: Selection | null = null;
     const abort = new AbortController();
     const userId = crypto.randomUUID();
@@ -193,7 +194,7 @@ export function App() {
   async function apply(message: Message, copy = false) {
     if (!workbook || !message.snapshot || !message.answer || message.undone || message.applied || message.editedCopy || message.unconfirmed || message.stopped || writeBusy.current) return;
     writeBusy.current = true;
-    setWriteOperation('apply'); setError('');
+    setWriteOperation('apply'); setError(''); setNotice('');
     try {
       const write = copy ? workbook.openEditedCopy : workbook.apply;
       if (!write) throw new Error('This Excel host cannot open an edited copy.');
@@ -203,30 +204,30 @@ export function App() {
       await refreshSelection();
       return report;
     } catch (e) {
-      if (e instanceof UnconfirmedWrite) setMessages(current => current.map(m => m.id === message.id ? { ...m, unconfirmed: true } : m));
-      setError(errorText(e));
+      if (e instanceof UnconfirmedWrite) setMessages(current => current.map(m => m.id === message.id ? { ...m, unconfirmed: e.message } : m));
+      else setError(errorText(e));
     } finally { writeBusy.current = false; setWriteOperation(null); }
   }
 
   async function undo(message: Message) {
     if (!workbook || !message.report || !message.applied || requestBusy.current || writeBusy.current) return;
     writeBusy.current = true;
-    setWriteOperation('undo'); setError('');
+    setWriteOperation('undo'); setError(''); setNotice('');
     try {
       await workbook.undo(message.report);
       setMessages(current => current.map(m => m.id === message.id ? { ...m, applied: false, undone: true } : m));
       setNotice('Original cell contents restored.');
       await refreshSelection();
     } catch (e) {
-      if (e instanceof UnconfirmedWrite) setMessages(current => current.map(m => m.id === message.id ? { ...m, applied: false, unconfirmed: true } : m));
-      setError(errorText(e));
+      if (e instanceof UnconfirmedWrite) setMessages(current => current.map(m => m.id === message.id ? { ...m, applied: false, unconfirmed: e.message } : m));
+      else setError(errorText(e));
     } finally { writeBusy.current = false; setWriteOperation(null); }
   }
 
   async function highlightExisting() {
     if (!workbook || !selection || contextMode === 'none' || requestBusy.current || writeBusy.current) return;
     writeBusy.current = true;
-    setWriteOperation('highlight'); setError('');
+    setWriteOperation('highlight'); setError(''); setNotice('');
     try {
       const target = await (contextMode === 'sheet' ? workbook.readSheet() : workbook.readSelection());
       await workbook.apply([{ kind: 'format', label: 'Highlight formulas', range: target.address, format: { highlightFormulas: true } }], target);
@@ -235,7 +236,7 @@ export function App() {
     finally { writeBusy.current = false; setWriteOperation(null); }
   }
 
-  const newChat = () => { if (busy || applying) return; workbook?.forgetUndo(); setMessages([]); setError(''); setPrompt(''); input.current?.focus(); };
+  const newChat = () => { if (busy || applying) return; workbook?.forgetUndo(); setMessages([]); setError(''); setNotice(''); setPrompt(''); input.current?.focus(); };
   const copy = async (text: string) => { try { await navigator.clipboard.writeText(text); setNotice('Copied to clipboard.'); } catch { setError('Clipboard access is unavailable. Select and copy the text instead.'); } };
 
   async function saveConnection(next: Connection) {
@@ -289,7 +290,7 @@ export function App() {
           {(error || selectionError) && <div className="error-banner" role="alert"><span>{error || selectionError}</span><button aria-label="Dismiss error" className="icon-button" onClick={() => { setError(''); setSelectionError(''); }}><X size={16} /></button></div>}
           <form className="composer" onSubmit={send}>
             <label className="sr-only" htmlFor="prompt">Ask Gemini about your spreadsheet</label>
-            <textarea ref={input} id="prompt" value={prompt} readOnly={busy} maxLength={8000} rows={2} placeholder="Ask Gemini…" onChange={(e) => setPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
+            <textarea ref={input} id="prompt" value={prompt} readOnly={busy} maxLength={8000} rows={1} placeholder="Ask Gemini…" onChange={(e) => setPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
             <div className="composer-bottom">
               <div className="context-picker"><Grid2X2 size={13} /><select id="context-mode" aria-label="Cells to share with Gemini" value={contextMode} disabled={busy || applying} onChange={(e) => setContextMode(e.target.value as ContextMode)}><option value="sheet">Whole sheet</option><option value="selection">Selection</option><option value="none">No cells</option></select><ChevronDown size={12} /></div>
               <span className="context-detail" title={selection ? `${selection.sheetName}!${selection.address} · ${selection.values.length * selection.values[0].length} cells` : undefined}>{contextMode === 'none' ? '' : selection ? `${selection.sheetName}!${selection.address}` : selectionError ? 'Unavailable' : 'Reading sheet…'}</span>
@@ -328,42 +329,63 @@ function Proposal({ message, mode, applying, busy, onApprove, onStop, onApply, o
   const formatOnly = formats === actions.length;
   const finished = Boolean(message.applied || message.editedCopy || message.undone);
   const comparison = message.report ?? message.preview;
-  const compareFirst = Boolean(comparison?.changed) && actions.every(isCellWrite);
-  const compare = comparison?.checked && !message.undone && !message.unconfirmed
-    ? <CellComparison report={comparison} sheet={message.snapshot!.sheetName} verified={!!message.report} expanded={compareFirst} /> : null;
+  const compareFirst = Boolean(comparison?.changed) && !charts && !pivots;
   let stateLabel = chartOnly ? 'Chart preview' : formatOnly ? 'Formatting preview' : 'Proposed changes';
   let applyLabel = chartOnly ? `Create chart${charts > 1 ? 's' : ''}` : pivots === 1 && actions.length === 1 ? 'Create PivotTable' : 'Apply changes';
-  if (message.unconfirmed) { stateLabel = 'Unconfirmed changes'; applyLabel = 'Check workbook'; }
+  if (message.unconfirmed) stateLabel = 'Unconfirmed changes';
   else if (message.undone) { stateLabel = 'Original contents restored'; applyLabel = 'Undone'; }
   else if (message.editedCopy) { stateLabel = 'Edited copy opened'; applyLabel = 'Copy opened'; }
   else if (message.applied) { stateLabel = 'Applied changes'; applyLabel = chartOnly ? 'Chart created' : 'Applied'; }
   else if (message.stopped) { stateLabel = 'Task stopped'; applyLabel = 'Stopped'; }
   else if (onApprove) applyLabel = 'Apply and continue';
   const canCopyFile = !message.answer?.nextStep && mode === 'excel' && actions.every(action => isCellWrite(action) || action.kind === 'chart') && !needsFormulaReview(actions, message.snapshot!) && Office.context.requirements.isSetSupported('CompressedFile', '1.1') && Office.context.requirements.isSetSupported('ExcelApi', '1.8') && typeof Office.context.document.getFileAsync === 'function';
+  const targets = [...new Set(actions.map(action => action.range))];
+  const location = `${message.snapshot!.sheetName}!${targets[0]}${targets.length > 1 ? ` +${targets.length - 1} more` : ''}`;
+  const displayFormats = actions.flatMap(a => a.kind === 'format' && a.format.numberFormat ? [{ bounds: parseRange(a.range), code: a.format.numberFormat }] : []).reverse();
+  function displayDate(value: Cell, row: number, col: number) {
+    if (typeof value !== 'number') return;
+    const format = displayFormats.find(({ bounds }) => row >= bounds.startRow && row <= bounds.endRow && col >= bounds.startCol && col <= bounds.endCol);
+    if (format?.code === 'yyyy-mm-dd') return calendarDate(value, message.snapshot?.dateSystem);
+  }
+  const compare = comparison?.checked && !message.undone && !message.unconfirmed
+    ? <CellComparison report={comparison} sheet={message.snapshot!.sheetName} verified={!!message.report} expanded={compareFirst} displayDate={displayDate} /> : null;
   return <div className={`proposal ${finished ? 'proposal--applied' : ''}`}>
-    <div className="proposal-heading"><span>{chartOnly ? <ChartColumn size={16} /> : formatOnly ? <WandSparkles size={16} /> : <Table2 size={16} />}{stateLabel}</span><span>{[cells ? `${cells} ${cells === 1 ? 'cell' : 'cells'}` : '', tables ? `${tables} table${tables > 1 ? 's' : ''}` : '', pivots ? `${pivots} PivotTable${pivots > 1 ? 's' : ''}` : '', charts ? `${charts} chart${charts > 1 ? 's' : ''}` : '', formats ? `${formats} style${formats > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</span></div>
-    {message.reviewNote && !finished && <p className="review-note">{message.reviewNote}</p>}
+    <details className="proposal-details" key={stateLabel} open={!finished && !message.unconfirmed && !message.stopped && (chartOnly || pivots > 0)}>
+    <summary className="proposal-heading"><span>{chartOnly ? <ChartColumn size={14} /> : formatOnly ? <WandSparkles size={14} /> : <Table2 size={14} />}{stateLabel}</span><small>{[cells ? `${cells} ${cells === 1 ? 'cell' : 'cells'}` : '', tables ? `${tables} table${tables > 1 ? 's' : ''}` : '', pivots ? `${pivots} PivotTable${pivots > 1 ? 's' : ''}` : '', charts ? `${charts} chart${charts > 1 ? 's' : ''}` : '', formats ? `${formats} style${formats > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</small><ChevronDown size={14} aria-hidden="true" /></summary>
     {compareFirst && compare}
-    {actions.map((action, i) => action.kind === 'chart' ? <Suspense key={i} fallback={<p className="chart-loading" role="status">Loading chart preview…</p>}><ChartPreview action={action} snapshot={sourceSnapshot(message.snapshot!, action.range, actions.slice(0, i))} /></Suspense> : <details key={i} open={!compareFirst && (action.kind !== 'format' || actions.length === 1)}>
+    {actions.map((action, i) => action.kind === 'chart' ? <Suspense key={i} fallback={<p className="chart-loading" role="status">Loading chart preview…</p>}><ChartPreview action={action} snapshot={sourceSnapshot(message.snapshot!, action.range, actions.slice(0, i))} /></Suspense> : <details key={i} open={!compareFirst && (actions.length === 1 || action.kind === 'pivot')}>
       <summary>{action.kind === 'format' && action.format.fillColor && <i className="color-chip" aria-hidden="true" style={{ backgroundColor: action.format.fillColor }} />}<span>{action.label}</span><code>{action.range}</code></summary>
       {action.kind === 'pivot' ? <div className="format-preview"><dl>
         <div><dt>Rows</dt><dd>{action.rows.join(', ') || 'None'}</dd></div>
         {action.columns.length > 0 && <div><dt>Columns</dt><dd>{action.columns.join(', ')}</dd></div>}
         <div><dt>Values</dt><dd>{action.measures.map(m => `${m.aggregate} of ${m.field}`).join(', ')}</dd></div>
         <div><dt>Destination</dt><dd>A1 on a new worksheet</dd></div>
-      </dl></div> : action.kind === 'table' ? <p className="proposal-note">{mode === 'excel' ? 'Excel table with headers and column filters.' : 'Table in the sample grid. Excel adds column filters in the workbook.'}</p> : action.kind === 'format' ? <FormatPreview format={action.format} /> : <div className="proposal-table-scroll"><table className="proposal-table"><caption className="sr-only">{action.label}: {action.range}</caption><thead><tr><th scope="col" aria-label="Row" />{action.cells[0].map((_, ci) => <th scope="col" key={ci}>{columnName(parseRange(action.range).startCol + ci)}</th>)}</tr></thead><tbody>{action.cells.slice(0, 30).map((row, ri) => <tr key={ri}><th scope="row">{parseRange(action.range).startRow + ri + 1}</th>{row.map((cell, ci) => <td key={ci} className={typeof cell === 'number' ? 'numeric' : action.kind === 'formulas' ? 'formula-cell' : undefined}>{String(cell)}</td>)}</tr>)}</tbody></table>{action.cells.length > 30 && <p className="truncated-note">Showing 30 of {action.cells.length} rows. Copy the proposal to review all cells.</p>}</div>}
+      </dl></div> : action.kind === 'table' ? <p className="proposal-note">{mode === 'excel' ? 'Excel table with headers and column filters.' : 'Table in the sample grid. Excel adds column filters in the workbook.'}</p> : action.kind === 'format' ? <FormatPreview format={action.format} /> : <CellGrid action={action} displayDate={displayDate} />}
     </details>)}
     {!compareFirst && compare}
+    <button className="text-button copy-proposal" aria-label="Copy complete proposal" onClick={onCopy}><Copy size={14} aria-hidden="true" />Copy proposal</button>
+    </details>
+    {message.unconfirmed ? <p className="review-note review-note--error" role="alert">{message.unconfirmed}</p> : message.reviewNote && !finished && <p className="review-note">{message.reviewNote}</p>}
     {message.answer?.nextStep && !finished && !message.stopped && !message.unconfirmed && <p className="agent-next"><strong>Next:</strong> {message.answer.nextStep}</p>}
     <div className="proposal-actions">
-      {previewOnly ? <span className="pivot-hint">Open the add-in in Excel to create this report.</span> : <button className="primary-button" disabled={finished || !!message.stopped || message.unconfirmed || applying || (busy && !onApprove)} onClick={onApprove ?? (() => onApply())}>{finished ? <CheckCheck size={16} /> : applying ? <LoaderCircle size={16} className="spin" /> : chartOnly ? <ChartColumn size={16} /> : <Check size={16} />}{applyLabel}</button>}
+      {previewOnly ? <span className="pivot-hint">Open the add-in in Excel to create this report.</span> : !message.unconfirmed && <button className="primary-button" disabled={finished || !!message.stopped || applying || (busy && !onApprove)} onClick={onApprove ?? (() => onApply())}>{finished ? <CheckCheck size={15} /> : applying ? <LoaderCircle size={15} className="spin" /> : chartOnly ? <ChartColumn size={15} /> : <Check size={15} />}{applyLabel}</button>}
       {onApprove && <button className="secondary-button" onClick={onStop}>Stop task</button>}
       {onUndo && <button className="secondary-button" disabled={applying || busy} onClick={onUndo}><RotateCcw size={15} aria-hidden="true" />Undo cell edit</button>}
       {canCopyFile && !finished && !message.unconfirmed && <button className="secondary-button" disabled={applying || busy} onClick={() => onApply(true)}>Open edited copy</button>}
-      <button className="icon-button" aria-label="Copy complete proposal" title="Copy complete proposal" onClick={onCopy}><Copy size={16} /></button>
+      <p className="proposal-note" title={targets.join(', ')}>{location}{message.editedCopy ? ' · Save the new workbook to keep it.' : previewOnly ? ' · Layout only' : formatOnly ? ' · Cell contents preserved' : chartOnly ? ' · Source cells preserved' : ''}</p>
     </div>
-    <p className="proposal-note">{message.snapshot?.sheetName} · {message.undone ? 'Original cell contents restored' : message.editedCopy ? 'Original unchanged. Save the new workbook to keep the edits' : previewOnly ? 'Layout preview only' : chartOnly ? `Adds ${charts > 1 ? 'charts' : 'a chart'} without replacing cells` : formatOnly ? 'Changes formatting; preserves values and formulas' : 'Applies the changes shown above'}{mode === 'demo' ? ' in the sample workbook' : ''}.</p>
   </div>;
+}
+
+function CellGrid({ action, displayDate }: { action: CellWrite; displayDate: (value: Cell, row: number, col: number) => string | undefined }) {
+  const { startRow, startCol } = parseRange(action.range);
+  return <div className="proposal-table-scroll"><table className="proposal-table">
+    <caption className="sr-only">{action.label}: {action.range}</caption>
+    <thead><tr><th scope="col" aria-label="Row" />{action.cells[0].map((_, c) => <th scope="col" key={c}>{columnName(startCol + c)}</th>)}</tr></thead>
+    <tbody>{action.cells.slice(0, 30).map((row, r) => <tr key={r}>
+      <th scope="row">{startRow + r + 1}</th>{row.map((value, c) => <td key={c} className={typeof value === 'number' ? 'numeric' : action.kind === 'formulas' ? 'formula-cell' : undefined}>{displayDate(value, startRow + r, startCol + c) ?? String(value)}</td>)}
+    </tr>)}</tbody>
+  </table>{action.cells.length > 30 && <p className="truncated-note">Showing 30 of {action.cells.length} rows. Copy the proposal to review all cells.</p>}</div>;
 }
 
 function cellStyle(format?: CellFormat): React.CSSProperties | undefined {
@@ -403,10 +425,11 @@ function WorkbookPreview({ workbook, revision, onError, onReset }: { workbook: D
         const value = workbook.data[row]?.[col] ?? '';
         const formula = workbook.hasFormula(row, col);
         const base = workbook.formats.get(`${row}:${col}`);
+        const date = base?.numberFormat === 'yyyy-mm-dd' ? calendarDate(value, '1900') : undefined;
         const format = formula ? { ...base, fillColor: FORMULA_FILL, fontColor: FORMULA_TEXT } : base;
         const selected = row >= r.startRow && row <= r.endRow && col >= r.startCol && col <= r.endCol;
         const edges = selected ? `${row === r.startRow ? ' top-edge' : ''}${row === r.endRow ? ' bottom-edge' : ''}${col === r.startCol ? ' left-edge' : ''}${col === r.endCol ? ' right-edge' : ''}` : '';
-        return <td key={col} className={`${row === 0 ? 'data-header ' : ''}${selected ? 'selected ' : ''}${typeof value === 'number' ? 'numeric ' : ''}${formula ? 'formula-cell ' : ''}${edges}`}><button style={cellStyle(format)} title={formula ? String(workbook.formulas[row][col]) : undefined} aria-label={`${columnName(col)}${row + 1}: ${value === '' ? 'empty' : value}${formula ? ', formula' : ''}`} onClick={(e) => select(row, col, e.shiftKey)} onKeyDown={(e) => { const delta: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }; const move = delta[e.key]; if (!move) return; e.preventDefault(); const nextRow = Math.max(0, Math.min(visibleRows - 1, row + move[0])); const nextCol = Math.max(0, Math.min(visibleColumns - 1, col + move[1])); select(nextRow, nextCol, e.shiftKey); const table = e.currentTarget.closest('table'); (table?.rows[nextRow + 1]?.cells[nextCol + 1]?.firstElementChild as HTMLButtonElement | null)?.focus(); }}>{formula && <span className="fx-mark" aria-hidden="true">ƒx</span>}{typeof value === 'number' ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(value)}</button></td>;
+        return <td key={col} className={`${row === 0 ? 'data-header ' : ''}${selected ? 'selected ' : ''}${typeof value === 'number' ? 'numeric ' : ''}${formula ? 'formula-cell ' : ''}${edges}`}><button style={cellStyle(format)} title={formula ? String(workbook.formulas[row][col]) : undefined} aria-label={`${columnName(col)}${row + 1}: ${value === '' ? 'empty' : date ?? value}${formula ? ', formula' : ''}`} onClick={(e) => select(row, col, e.shiftKey)} onKeyDown={(e) => { const delta: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }; const move = delta[e.key]; if (!move) return; e.preventDefault(); const nextRow = Math.max(0, Math.min(visibleRows - 1, row + move[0])); const nextCol = Math.max(0, Math.min(visibleColumns - 1, col + move[1])); select(nextRow, nextCol, e.shiftKey); const table = e.currentTarget.closest('table'); (table?.rows[nextRow + 1]?.cells[nextCol + 1]?.firstElementChild as HTMLButtonElement | null)?.focus(); }}>{formula && <span className="fx-mark" aria-hidden="true">ƒx</span>}{date ?? (typeof value === 'number' ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(value))}</button></td>;
       })}</tr>)}</tbody></table></div><div className="sheet-bottom"><span className="sheet-tab"><Table2 size={14} />Sales</span><span>{r.rows * r.cols} cells selected</span></div>
     </div>{workbook.tables.length > 0 && <p className="chart-source">Tables in Sales: {workbook.tables.join(' · ')}</p>}<div className="workbook-caption"><button className="text-button" onClick={() => workbook.select('A1:F9')}>Select sample data</button><a className="text-button" href="/#install" target="_blank" rel="noreferrer">Install in Excel <ExternalLink size={13} /></a></div>
     {!!workbook.charts.length && <section className="workbook-charts" aria-label="Created charts"><h3>Workbook charts <span>{workbook.charts.length}</span></h3>{workbook.charts.map((chart) => <div className="workbook-chart" key={chart.id}><Suspense fallback={<p className="chart-loading" role="status">Loading chart…</p>}><ChartPreview action={chart.action} snapshot={chart.snapshot} /></Suspense></div>)}<p className="chart-source">Sample charts capture the data when created. Charts created in Excel stay linked to their source cells.</p></section>}

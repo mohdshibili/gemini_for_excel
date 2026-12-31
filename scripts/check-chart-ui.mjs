@@ -59,7 +59,7 @@ const officeStub = `
       } }, format: { fill: {}, font: {}, autofitColumns() {} } };
   }
   window.Excel = { createWorkbook: async base64 => { if (!window.__fileClosed) throw new Error('Export left open'); window.__openedCopy = base64; }, HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, run: async (callback) => callback({ workbook: {
-    application: { load() {}, calculationMode: 'Automatic', calculationState: 'Done' }, getSelectedRange: () => range(window.__selectedAddress), worksheets: { getActiveWorksheet: () => sheet, getItem: () => sheet, add: newReport }
+    application: { load() {}, calculationMode: 'Automatic', calculationState: 'Done' }, functions: { date: () => ({ load() {}, value: 1462 }) }, getSelectedRange: () => range(window.__selectedAddress), worksheets: { getActiveWorksheet: () => sheet, getItem: () => sheet, add: newReport }
   }, sync: async () => {} }) };
 `;
 await fs.mkdir(root, { recursive: true });
@@ -124,6 +124,10 @@ try {
       }
       const sampleRows = [Array.from({length:7}, (_,i) => `Column ${i+1}`), ...Array.from({length:11}, (_,r) => Array.from({length:7}, (_,c) => r*7+c+1))];
       const advanced = {
+        'Correct the holiday dates': { message: 'Five holiday dates for 2024.', actions: [
+          {kind:'values', label:'Write dates', range:'E2:E6', cells:[[45292],[45439],[45477],[45537],[45651]]},
+          {kind:'format', label:'Format dates', range:'E2:E6', format:{numberFormat:'yyyy-mm-dd', autofitColumns:true}},
+        ]},
         'Calculate, then replace the result': input?.agent?.completed.length ? { message: 'Replace the calculated result.', actions: [{ kind: 'values', label: 'Fixed total', range: 'A1', cells: [[20]] }] } : { message: 'Calculate the first total.', actions: [{ kind: 'formulas', label: 'Compute total', range: 'A1', cells: [['=5+5']] }], nextStep: 'Inspect the result and replace it with a fixed total.' },
         'Fill selected cells': { message: 'Preview the 84 new values.', actions: [{kind:'values', range:'BI12:BO23', label:'Sales rows', cells:sampleRows}] },
         'Chart in an edited copy': { message: 'Add a note, a formula and a revenue chart.', actions: [
@@ -265,6 +269,7 @@ try {
     console.log(`PASS ${width}px sample: whole sheet with one unrelated cell selected, format preview, visible colors, values preserved`);
     await click('[aria-label="New conversation"]');
     await submit('Calculate revenue');
+    await click('.proposal-heading');
     assert.equal(await evaluate('document.querySelector(".change-report").open'), true);
     assert.deepEqual(await evaluate('Array.from(document.querySelector(".comparison-table tbody tr").cells, c => c.textContent)'), ['F2','1890','=D2*E2']);
     assert.equal(await evaluate('getComputedStyle(document.querySelector(".comparison-table .formula-cell")).backgroundColor'), 'rgb(25, 76, 64)');
@@ -343,6 +348,10 @@ try {
     await capture(`excel-dark-welcome-${width}`);
     await submit('Create a monthly sales table');
     await wait('document.querySelector(".proposal-table thead")');
+    assert.equal(await evaluate('document.querySelector(".proposal-details").open'), false);
+    const cardHeight = await evaluate('document.querySelector(".proposal").getBoundingClientRect().height');
+    const touchTargets = await evaluate('matchMedia("(any-pointer: coarse)").matches');
+    assert.ok(cardHeight <= (touchTargets ? 135 : 110), `Collapsed proposal used ${cardHeight}px at ${width}px width`);
     assert.equal(await evaluate('document.querySelector(".proposal-table thead").textContent'), 'CDEFG');
     assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'No page overflow');
     assert.equal(await evaluate('document.querySelector(".assistant").scrollWidth <= innerWidth'), true, 'No pane overflow');
@@ -406,6 +415,31 @@ try {
   };
   await reopenExcel();
   await contextMode('selection');
+  await evaluate('window.__selectedAddress = "E2:E6"; window.Excel.run(async ctx => { ctx.workbook.getSelectedRange().formulas = Array(5).fill(["=DATE(2024,1,1)"]); })');
+  await submit('Correct the holiday dates');
+  assert.equal(requests.at(-1).selection.dateSystem, '1900');
+  assert.match(await evaluate('document.querySelector(".review-note").textContent'), /Replaces 5 existing formulas/);
+  await click('.proposal-heading');
+  const holidays = ['2024-01-01', '2024-05-27', '2024-07-04', '2024-09-02', '2024-12-25'];
+  assert.equal(await evaluate('document.querySelector(".change-report").open'), true);
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".comparison-table tbody tr"), tr => tr.lastChild.textContent)'), holidays);
+  await click('.proposal-details details:not(.change-report) summary');
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".proposal-table:not(.comparison-table) tbody td"), td => td.textContent)'), holidays);
+  await click('.proposal .primary-button');
+  await wait('document.querySelector(".proposal .primary-button").textContent === "Applied"');
+  assert.equal(await evaluate('document.querySelector(".proposal-details").open'), false);
+  assert.deepEqual(await evaluate('window.__officeRanges["E2:E6"].values.flat()'), [45292, 45439, 45477, 45537, 45651]);
+  await click('[aria-label="New conversation"]');
+  await submit('Correct the holiday dates');
+  await evaluate(`const dest = window.__officeRanges['E2:E6']; const setter = Object.getOwnPropertyDescriptor(dest, 'values').set; Object.defineProperty(dest, 'values', {set(dates) { setter.call(this, dates.map(() => dates[0])); }});`);
+  await click('.proposal .primary-button');
+  await wait('document.querySelector(".proposal [role=alert]")?.textContent.includes("E3 did not match")');
+  assert.equal(await evaluate('document.querySelector(".proposal .primary-button, .error-banner")'), null, 'No retry button or duplicate alert for a partially confirmed write');
+  assert.equal(await evaluate('document.querySelector(".toast")'), null, 'No stale success message beside a failed verification');
+  await capture('excel-holiday-verification');
+  await reopenExcel();
+  await contextMode('selection');
+  console.log('PASS fixed holiday dates, readable preview, compact receipt and inline verification failure at E3');
   await click('.edit-mode input');
   await submit('Calculate, then replace the result');
   await wait('document.querySelectorAll(".message--assistant").length === 2 && document.querySelector(".message--assistant:last-child .review-note")');
@@ -459,6 +493,7 @@ try {
   await contextMode('selection');
   await wait('document.querySelector(".context-detail").textContent.includes("BI12:BO23")');
   await submit('Fill selected cells');
+  await click('.proposal-heading');
   assert.equal(await evaluate('document.querySelector(".change-report").open'), true);
   assert.match(await evaluate('document.querySelector(".change-report summary").textContent'), /Compare 84 cell changes/);
   assert.deepEqual(await evaluate('Array.from(document.querySelector(".comparison-table tbody tr").cells, c => c.textContent)'), ['BI12','(blank)','"Column 1"']);

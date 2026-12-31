@@ -27,7 +27,7 @@ function excelFixture() {
   const sheet = { id: 'stable-id', name: 'Renamed', load() {}, getRange: () => range };
   const snapshot: Selection = { sheetId: sheet.id, sheetName: 'Sales', address: 'A1:E1', values: range.values, formulas: range.formulas };
   const getItem = vi.fn(() => sheet), sync = vi.fn().mockResolvedValue(undefined);
-  const functions = { isFormula: ({ r, c }: { r: number; c: number }) => ({ load() {}, value: flags[r][c] }) };
+  const functions = { date: () => ({ load() {}, value: 1462 }), isFormula: ({ r, c }: { r: number; c: number }) => ({ load() {}, value: flags[r][c] }) };
   const context = { workbook: { worksheets: { getItem }, functions }, sync };
   vi.stubGlobal('Excel', { run: (work: (ctx: typeof context) => unknown) => work(context) });
   const supported = vi.fn(() => true);

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { dateSerial, type DateSystem } from '../shared/excel-dates';
 import { MAX_ACTIONS, MAX_CELLS, cellSchema, columnName, formatActionSchema, matrixRange, parseRange, rangeSchema, validateAnswer, type Action, type Cell, type Matrix, type Selection } from '../shared/contracts';
 
 const previewLabels = {
@@ -40,17 +41,15 @@ function checkTextIntent(cell: string, row: number, col: number, formats: Number
     : `${address} is date text. Use {"date":"YYYY-MM-DD"} for a calendar date or {"text":"..."} to keep it as written.`);
 }
 
-function decodeCell(cell: GeneratedCell): { type: WriteType; value: Cell } {
+function decodeCell(cell: GeneratedCell, dateSystem?: DateSystem): { type: WriteType; value: Cell } {
   if (typeof cell !== 'object') return { type: 'values', value: cell };
   if ('text' in cell) return { type: 'values', value: cell.text };
   if ('formula' in cell) return { type: 'formulas', value: cell.formula };
-  // DATE uses the workbook's date system. Avoid parsing locale-dependent strings
-  // or guessing whether the target workbook starts counting in 1900 or 1904.
-  const [year, month, day] = cell.date.split('-').map(Number);
-  return { type: 'date', value: `=DATE(${year},${month},${day})` };
+  if (!dateSystem) throw new Error('The workbook date system is unavailable. Explain that fixed dates require reopening the updated add-in on ExcelApi 1.2 or later; do not guess serials or substitute formulas.');
+  return { type: 'date', value: dateSerial(cell.date, dateSystem) };
 }
 
-function compileGrid(range: string, cells: GeneratedCell[][], label: string, formats: NumberFormat[]): Action[] {
+function compileGrid(range: string, cells: GeneratedCell[][], label: string, formats: NumberFormat[], dateSystem?: DateSystem): Action[] {
   const origin = parseRange(range);
   if (cells.length !== origin.rows || cells.some(row => row.length !== origin.cols)) throw new Error('Proposed cells do not match the target range.');
   const problems = new Map<string, string>();
@@ -61,7 +60,7 @@ function compileGrid(range: string, cells: GeneratedCell[][], label: string, for
     const sheetRow = origin.startRow + r;
     const typed = row.map((cell, c) => {
       if (typeof cell === 'string') checkTextIntent(cell, sheetRow, origin.startCol + c, formats, problems);
-      return decodeCell(cell);
+      return decodeCell(cell, dateSystem);
     });
     // Join equal-type row runs into rectangles. Twenty records with the same
     // layout take the same number of operations as one record.
@@ -85,25 +84,26 @@ function compileGrid(range: string, cells: GeneratedCell[][], label: string, for
   const actions: Action[] = [];
   for (const block of blocks) {
     const target = blocks.length === 1 ? range : matrixRange(block.start, block.cells);
-    const kind = block.type === 'date' ? 'formulas' : block.type;
-    actions.push({ kind, label: label === previewLabels.values ? previewLabels[kind] : label, range: target, cells: block.cells });
+    const kind = block.type === 'date' ? 'values' : block.type;
+    const defaultLabel = block.type === 'date' ? 'Write dates' : previewLabels[kind];
+    actions.push({ kind, label: label === previewLabels.values ? defaultLabel : label, range: target, cells: block.cells });
     if (block.type === 'date') actions.push({ kind: 'format', label: 'Format dates', range: target, format: { numberFormat: 'yyyy-mm-dd', autofitColumns: true } });
   }
   return actions;
 }
 
-function expandAction(action: unknown, formats: NumberFormat[]): unknown[] {
+function expandAction(action: unknown, formats: NumberFormat[], dateSystem?: DateSystem): unknown[] {
   if (!action || typeof action !== 'object' || !('kind' in action)) return [action];
   if ('startCell' in action || (action.kind === 'table' && 'cells' in action)) {
     const { kind, startCell, cells, label } = anchoredWrite.parse(action);
     const range = matrixRange(startCell, cells);
     if (kind === 'formulas') return [{ kind, label, range, cells }];
-    const writes = compileGrid(range, cells, kind === 'table' ? previewLabels.values : label, formats);
+    const writes = compileGrid(range, cells, kind === 'table' ? previewLabels.values : label, formats, dateSystem);
     return kind === 'table' ? [...writes, { kind, label, range }] : writes;
   }
   if (action.kind !== 'values') return [action];
   const { range, cells, label } = rangedWrite.parse(action);
-  return compileGrid(range, cells, label, formats);
+  return compileGrid(range, cells, label, formats, dateSystem);
 }
 
 export function validateGeneratedPlan(input: unknown, snapshot: Selection | null) {
@@ -117,7 +117,7 @@ export function validateGeneratedPlan(input: unknown, snapshot: Selection | null
     const { range, format } = formatActionSchema.parse(action);
     if (format.numberFormat) formats.unshift({ bounds: parseRange(range), code: format.numberFormat.trim() });
   }
-  const actions = labeled.flatMap(action => expandAction(action, formats));
+  const actions = labeled.flatMap(action => expandAction(action, formats, snapshot?.dateSystem));
   if (actions.length > MAX_ACTIONS) throw new Error(`This plan expands to ${actions.length} worksheet operations; at most ${MAX_ACTIONS} are supported. Group cells by type, omit optional styling, or explain which part needs a separate request.`);
   return validateAnswer({ ...input, actions }, snapshot);
 }

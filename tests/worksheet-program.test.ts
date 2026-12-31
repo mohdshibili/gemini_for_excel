@@ -3,11 +3,12 @@ import { generateAnswer } from '../server/gemini';
 import { validateGeneratedPlan } from '../server/generated-plan';
 import { runWorksheetProgram } from '../server/worksheet-program';
 import { chartData, parseRange, sourceSnapshot, validateAnswer, type Selection } from '../shared/contracts';
+import { calendarDate, dateSerial } from '../shared/excel-dates';
 import { needsFormulaReview } from '../src/auto-apply';
 import { DemoWorkbook } from '../src/workbook';
 
 const blank = Array.from({ length: 12 }, () => Array<string>(7).fill(''));
-const snapshot: Selection = { sheetId: '1', sheetName: 'Sheet1', address: 'BI12:BO23', values: blank, formulas: blank };
+const snapshot: Selection = { sheetId: '1', sheetName: 'Sheet1', dateSystem: '1900', address: 'BI12:BO23', values: blank, formulas: blank };
 const signal = new AbortController().signal;
 const program = (script: string, source = snapshot) => runWorksheetProgram({ message: 'Worksheet plan', script }, source, signal);
 const sample = `const data = [['Order','Customer','Region','Item','Units','Price','Total']];
@@ -70,7 +71,7 @@ describe('Worksheet programs', () => {
     const reason = JSON.parse(JSON.parse(String(fetcher.mock.calls[1][1]?.body)).input).validation_feedback.reason;
     expect(reason).toContain('A2 is date text');
     expect(reason).toContain('I2 contains formula text');
-    expect(actions[1]).toMatchObject({ kind: 'formulas', range: 'A2:A21', cells: inputs.map((_, i) => [`=DATE(2023,1,${i + 2})`]) });
+    expect(actions[1]).toMatchObject({ kind: 'values', range: 'A2:A21', cells: inputs.map((_, i) => [44928 + i]) });
     expect(actions[2]).toMatchObject({ kind: 'format', range: 'A2:A21', format: { numberFormat: 'yyyy-mm-dd', autofitColumns: true } });
     expect(actions[4]).toMatchObject({ kind: 'formulas', range: 'I2:I21', cells: inputs.map((_, i) => [`=G${i + 2}*H${i + 2}`]) });
     expect(actions[5]).toMatchObject({ kind: 'table', range: 'A1:I21' });
@@ -94,15 +95,15 @@ describe('Worksheet programs', () => {
     expect((await program(`write(${JSON.stringify(typed)},2);`)).actions).toEqual(answer.actions);
     expect(answer.actions).toMatchObject([
       { kind: 'values', range: 'BI14:BM15', cells: Array(2).fill(['00123', true, '=1+2', '3/4/25', 3.5]) },
-      { kind: 'formulas', range: 'BN14:BN15', cells: [['=DATE(2024,2,29)'], ['=DATE(2024,2,29)']] },
+      { kind: 'values', range: 'BN14:BN15', cells: [[45351], [45351]] },
       { kind: 'format', range: 'BN14:BN15' }, { kind: 'formulas', range: 'BO14:BO15', cells: [['=BM14*2'], ['=BM14*2']] },
     ]);
-    expect(needsFormulaReview(answer.actions, snapshot)).toBe(true);
+    expect(needsFormulaReview(answer.actions, snapshot)).toBe(false); // Only local arithmetic remains a formula.
     for (const headers of [['出発', '指標'], ['x', 'y']]) {
       const cells = [headers, [{ date: '2026-01-31' }, { formula: '=1+2' }]];
       const step = { message: 'Records', actions: [{ kind: 'table', startCell: 'BI12', cells }] };
       const table = await generateAnswer({ selection: snapshot, history: [], prompt: 'Create a table' }, 'test', 'gemini-test', signal, async () => reply(step));
-      expect(table.actions.map(action => action.kind)).toEqual(['values','formulas','format','formulas','table']);
+      expect(table.actions.map(action => action.kind)).toEqual(['values','values','format','formulas','table']);
     }
   });
 
@@ -114,9 +115,25 @@ describe('Worksheet programs', () => {
     await expect(program(`write([['=1+2','2/3/25']])`)).rejects.toThrow(/BI12 contains formula text.*BJ12 is date text/);
   });
 
+  it('respects both date systems, the Excel leap-day gap, and explicitly requested formula or text dates', async () => {
+    expect(dateSerial('1900-02-28', '1900')).toBe(59);
+    expect(dateSerial('1900-03-01', '1900')).toBe(61);
+    expect(calendarDate(60, '1900')).toBe('1900-02-29');
+    expect(dateSerial('1904-01-01', '1904')).toBe(0);
+    expect(calendarDate(0, '1904')).toBe('1904-01-01');
+    expect(calendarDate(43889, '1904')).toBe('2024-02-29');
+    expect(calendarDate(45351, '1900')).toBe('2024-02-29');
+    const fixed = `write([[{date:'1900-03-01'}]])`;
+    await expect(program(fixed, { ...snapshot, dateSystem: '1904' })).rejects.toThrow('before the start');
+    await expect(program(fixed, { ...snapshot, dateSystem: undefined })).rejects.toThrow('date system is unavailable');
+    const { actions } = await program(`write([[{formula:'=DATE(2024,7,4)'},{text:'2024-07-04'}]])`);
+    expect(actions).toMatchObject([{ kind: 'formulas', cells: [['=DATE(2024,7,4)']] }, { kind: 'values', cells: [['2024-07-04']] }]);
+    expect(needsFormulaReview(actions, snapshot)).toBe(true);
+  });
+
   it('preserves the value, formula and date positions across every 2-by-2 type layout', () => {
     const choices = [7, { formula: '=1+2' }, { date: '2024-11-03' }] as const;
-    const expectedValues = [7, '=1+2', '=DATE(2024,11,3)'];
+    const expectedValues = [7, '=1+2', 45599];
     const top = parseRange('BK16');
     for (let layout = 0; layout < 3 ** 4; layout++) {
       const types = Array.from({ length: 4 }, (_, i) => Math.floor(layout / 3 ** i) % 3);
@@ -132,7 +149,7 @@ describe('Worksheet programs', () => {
           if (action.kind !== 'formulas' && action.kind !== 'values') throw Error('Unexpected grid operation');
           expect(seen.has(i)).toBe(false);
           seen.add(i);
-          expect(action.kind).toBe(types[i] === 0 ? 'values' : 'formulas');
+          expect(action.kind).toBe(types[i] === 1 ? 'formulas' : 'values');
           expect(action.cells[r][c]).toBe(expectedValues[types[i]]);
         }
       }

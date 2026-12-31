@@ -55,6 +55,7 @@ export const matrixSchema = z.array(z.array(cellSchema).min(1).max(MAX_CELLS)).m
 const contextMatrixSchema = z.array(z.array(cellSchema).max(MAX_SHEET_CELLS)).min(1).max(MAX_SHEET_CELLS);
 export const selectionSchema = z.object({
   scope: z.enum(['selection', 'sheet']).optional(),
+  dateSystem: z.enum(['1900', '1904']).optional(),
   sheetId: z.string().min(1).max(200),
   sheetName: z.string().min(1).max(100),
   address: sheetRangeSchema,
@@ -281,6 +282,6 @@ export function literalCell(value: Cell): Cell {
 }
 
 export function sameSnapshot(a: Selection, b: Selection): boolean {
-  return a.sheetId === b.sheetId && a.address === b.address && JSON.stringify(a.values) === JSON.stringify(b.values)
+  return a.sheetId === b.sheetId && a.address === b.address && (!a.dateSystem || a.dateSystem === b.dateSystem) && JSON.stringify(a.values) === JSON.stringify(b.values)
     && JSON.stringify(a.formulas) === JSON.stringify(b.formulas);
 }

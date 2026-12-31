@@ -99,7 +99,7 @@ export class DemoWorkbook extends WorkbookSession implements Workbook {
   private snapshot(address: string): Selection {
     const r = parseRange(address);
     const slice = (matrix: Matrix) => Array.from({ length: r.rows }, (_, row) => Array.from({ length: r.cols }, (_, col) => matrix[row + r.startRow]?.[col + r.startCol] ?? ''));
-    return { sheetId: 'sample-sales', sheetName: 'Sales', address, values: slice(this.data), formulas: slice(this.formulas) };
+    return { sheetId: 'sample-sales', sheetName: 'Sales', dateSystem: '1900', address, values: slice(this.data), formulas: slice(this.formulas) };
   }
   async readSelection(): Promise<Selection> { return this.snapshot(this.address); }
   async readAfterStep(source: Selection, _actions: Action[], signal: AbortSignal) {
@@ -178,9 +178,17 @@ export class DemoWorkbook extends WorkbookSession implements Workbook {
   }
 }
 
-function snapshotFromRange(range: Excel.Range, sheet: Excel.Worksheet, scope?: 'sheet'): Selection {
+async function loadSnapshot(context: Excel.RequestContext, sheet: Excel.Worksheet, range: Excel.Range, scope?: 'sheet'): Promise<Selection> {
+  // Office.js has no workbook date-system property. Probe a known date in the same
+  // read batch: DATE(1904,1,1) is 0 in the 1904 system and 1462 in the 1900 system.
+  const epoch = Office.context.requirements.isSetSupported('ExcelApi', '1.2') ? context.workbook.functions.date(1904, 1, 1) : undefined;
+  epoch?.load('value');
+  range.load('address,values,formulas');
+  sheet.load('id,name');
+  await context.sync();
   return selectionSchema.parse({
     ...(scope ? { scope } : {}),
+    dateSystem: epoch?.value === 0 ? '1904' : epoch?.value === 1462 ? '1900' : undefined,
     sheetId: sheet.id, sheetName: sheet.name,
     address: range.address.slice(range.address.lastIndexOf('!') + 1),
     values: range.values, formulas: range.formulas,
@@ -191,24 +199,17 @@ async function sheetSnapshot(context: Excel.RequestContext, sheet: Excel.Workshe
   // valuesOnly avoids a single formatted far-away cell making the context enormous.
   const used = sheet.getUsedRangeOrNullObject(true);
   used.load('address,cellCount');
-  sheet.load('id,name');
   await context.sync();
   if (!used.isNullObject && (used.cellCount > MAX_SHEET_CELLS || used.cellCount < 1)) {
     throw new Error(`This sheet’s used range is too large. Whole sheet supports 20,000 cells. Choose Selection and select up to 2,000 cells.`);
   }
   const range = used.isNullObject ? sheet.getRange('A1') : used;
-  range.load('address,values,formulas');
-  await context.sync();
-  return { ...snapshotFromRange(range, sheet, 'sheet'), scope: 'sheet' };
+  return loadSnapshot(context, sheet, range, 'sheet');
 }
 
 async function pinnedSnapshot(context: Excel.RequestContext, sheet: Excel.Worksheet, source: Selection) {
   if (source.scope === 'sheet') return sheetSnapshot(context, sheet);
-  const range = sheet.getRange(source.address);
-  sheet.load('id,name');
-  range.load('address,values,formulas');
-  await context.sync();
-  return snapshotFromRange(range, sheet);
+  return loadSnapshot(context, sheet, sheet.getRange(source.address));
 }
 
 function applyFormat(target: Excel.Range, format: CellFormat, address: string) {
@@ -287,12 +288,9 @@ export class ExcelWorkbook extends WorkbookSession implements Workbook {
       const range = context.workbook.getSelectedRange();
       const sheet = range.worksheet;
       range.load('address,cellCount');
-      sheet.load('id,name');
       await context.sync();
       if (range.cellCount > MAX_CELLS || range.cellCount < 1) throw new Error('Select one rectangular range of up to 2,000 cells.');
-      range.load('values,formulas');
-      await context.sync();
-      return snapshotFromRange(range, sheet);
+      return loadSnapshot(context, sheet, range);
     });
   }
   subscribe(callback: () => void) {

@@ -51,11 +51,13 @@ function host(values: (string | number)[][] = [[5, 10]], address = 'A1:B1') {
   const report = { getRange: vi.fn(() => ({ address: 'Report!A1' })), pivotTables: { add: vi.fn(() => pivot) }, activate: vi.fn() };
   const addSheet = vi.fn(() => report);
   const application = { load: vi.fn(), calculationMode: 'Automatic', calculationState: 'Done' };
-  const run = vi.fn(async (callback: (context: unknown) => Promise<unknown>) => callback({ workbook: { application, getSelectedRange, worksheets: { getItem, getActiveWorksheet, add: addSheet } }, sync }));
+  const epoch = { load: vi.fn(), value: 1462 };
+  const functions = { date: vi.fn(() => epoch) };
+  const run = vi.fn(async (callback: (context: unknown) => Promise<unknown>) => callback({ workbook: { application, functions, getSelectedRange, worksheets: { getItem, getActiveWorksheet, add: addSheet } }, sync }));
   vi.stubGlobal('Excel', { run, HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, ChartType: { columnClustered: 'ColumnClustered', barClustered: 'BarClustered', line: 'Line', pie: 'Pie' }, ChartSeriesBy: { columns: 'Columns' } });
   const supported = vi.fn(() => true);
   vi.stubGlobal('Office', { context: { requirements: { isSetSupported: supported } } });
-  return { application, conditional, target, original, getItem, getSelectedRange, getActiveWorksheet, sheet, sync, run, chart, chartAdd, firstSeries, nextSeries, supported, addSheet, report, pivot, dataField };
+  return { application, conditional, epoch, target, original, getItem, getSelectedRange, getActiveWorksheet, sheet, sync, run, chart, chartAdd, firstSeries, nextSeries, supported, addSheet, report, pivot, dataField };
 }
 const snapshot: Selection = { sheetId: 'sheet-id', sheetName: 'Sales', address: 'A1:B1', values: [[5, 10]], formulas: [[5, 10]] };
 
@@ -164,11 +166,32 @@ describe('Office.js writes', () => {
     mock.sheet.getRange.mockImplementation(address => ranges.get(address) ?? getRange(address));
     expect((await book.apply(answer.actions, selection)).checked).toBe(9);
     expect(ranges.get('A2:A3')!.values).toEqual([['00123'], ['=B3+1']]);
-    expect(ranges.get('B2:B3')!.formulas).toEqual([['=DATE(2024,2,29)'], ['=DATE(2024,3,1)']]);
+    expect(ranges.get('B2:B3')!.values).toEqual([[45351], [45352]]);
     expect(ranges.get('B2:B3')!.numberFormat).toEqual([['yyyy-mm-dd'], ['yyyy-mm-dd']]);
     expect(ranges.get('C2:C3')!.formulas).toEqual([['=B2+1'], ['=B3+1']]);
-    expect(mock.conditional.rules.map(rule => rule.address)).toEqual(['B2:B3', 'C2:C3']);
+    expect(mock.conditional.rules.map(rule => rule.address)).toEqual(['C2:C3']);
     expect(mock.sheet.tables.add).toHaveBeenCalledExactlyOnceWith(mock.original, true);
+  });
+  it.each([
+    { epoch: 1462, system: '1900', dates: [45292, 45439, 45477, 45537, 45651] },
+    { epoch: 0, system: '1904', dates: [43830, 43977, 44015, 44075, 44189] },
+  ])('repairs E2:E6 as five distinct fixed holidays in a $system workbook', async ({ epoch, system, dates }) => {
+    const mock = host(Array.from({ length: 5 }, () => [dates[0]]), 'E2:E6');
+    mock.epoch.value = epoch;
+    mock.original.formulas = dates.map(() => ['=DATE(2024,1,1)']);
+    const book = new ExcelWorkbook(), selection = await book.readSelection();
+    expect(selection.dateSystem).toBe(system);
+    const cells = ['2024-01-01', '2024-05-27', '2024-07-04', '2024-09-02', '2024-12-25'].map(date => [{ date }]);
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ output_text: JSON.stringify({ message: 'Correct the holiday dates.', actions: [{ kind: 'values', range: 'E2:E6', cells }] }) }));
+    const answer = await generateAnswer({ selection, prompt: 'Fix the holiday dates', history: [] }, 'test', 'gemini-test', undefined, fetcher);
+    mock.epoch.value = epoch === 0 ? 1462 : 0;
+    await expect(book.apply(answer.actions, selection)).rejects.toThrow('changed since');
+    expect(mock.original.sent).not.toHaveBeenCalled();
+    mock.epoch.value = epoch;
+    expect(await book.apply(answer.actions, selection)).toMatchObject({ checked: 5, changed: 5, replacedFormulas: 5 });
+    expect(mock.original.sent).toHaveBeenCalledExactlyOnceWith(dates.map(serial => [serial]));
+    expect(mock.original.formulas).toEqual(mock.original.values);
+    expect(mock.original).toHaveProperty('numberFormat', Array(5).fill(['yyyy-mm-dd']));
   });
   it('verifies the exact types in a new table even when Excel would normally convert its text', async () => {
     const blank = Array.from({ length: 3 }, () => Array<string>(6).fill(''));
