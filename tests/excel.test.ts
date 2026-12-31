@@ -133,6 +133,23 @@ describe('Office.js writes', () => {
     expect(mock.target.values).toEqual([['=not_a_formula']]);
     expect(mock.sync).toHaveBeenCalledTimes(3);
   });
+  it('applies a mixed typed proposal through Office.js without inferring meaning from headers', async () => {
+    const mock = host(Array.from({ length: 3 }, () => ['', '', '']), 'A1:C3');
+    const book = new ExcelWorkbook(), selection = await book.readSelection();
+    const cells = [['X', 'Y', 'Z'], [{ text: '00123' }, { date: '2024-02-29' }, { formula: '=B2+1' }],
+      [{ text: '=B3+1' }, { date: '2024-03-01' }, { formula: '=B3+1' }]];
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ output_text: JSON.stringify({ message: 'Two observations', actions: [{ kind: 'table', startCell: 'A1', cells }] }) }));
+    const answer = await generateAnswer({ prompt: 'Log these observations', selection, history: [] }, 'test', 'gemini-test', undefined, fetcher);
+    const ranges = new Map(['A1:C1', 'A2:A3', 'B2:B3', 'C2:C3'].map(address => [address, Object.assign(cellContents(), { numberFormat: [] as string[][], format: mock.target.format })]));
+    const getRange = mock.sheet.getRange.getMockImplementation()!;
+    mock.sheet.getRange.mockImplementation(address => ranges.get(address) ?? getRange(address));
+    expect((await book.apply(answer.actions, selection)).checked).toBe(9);
+    expect(ranges.get('A2:A3')!.values).toEqual([['00123'], ['=B3+1']]);
+    expect(ranges.get('B2:B3')!.formulas).toEqual([['=DATE(2024,2,29)'], ['=DATE(2024,3,1)']]);
+    expect(ranges.get('B2:B3')!.numberFormat).toEqual([['yyyy-mm-dd'], ['yyyy-mm-dd']]);
+    expect(ranges.get('C2:C3')!.formulas).toEqual([['=B2+1'], ['=B3+1']]);
+    expect(mock.sheet.tables.add).toHaveBeenCalledExactlyOnceWith(mock.original, true);
+  });
   it('verifies the exact types in a new table even when Excel would normally convert its text', async () => {
     const blank = Array.from({ length: 3 }, () => Array<string>(6).fill(''));
     const mock = host(blank, 'A1:F3');

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { generateAnswer } from '../server/gemini';
+import { validateGeneratedPlan } from '../server/generated-plan';
 import { runWorksheetProgram } from '../server/worksheet-program';
-import { chartData, sourceSnapshot, validateAnswer, type Selection } from '../shared/contracts';
+import { chartData, parseRange, sourceSnapshot, validateAnswer, type Selection } from '../shared/contracts';
 import { needsFormulaReview } from '../src/auto-apply';
 import { DemoWorkbook } from '../src/workbook';
 
@@ -61,19 +62,18 @@ describe('Worksheet programs', () => {
     const cells = [headers, ...inputs.map((row, i) => [`2023-01-${String(i + 2).padStart(2, '0')}`, ...row, `=G${i + 2}*H${i + 2}`])];
     const first = { message: 'Sales data', actions: [{ kind: 'table', startCell: 'A1', cells },
       { kind: 'format', range: 'I2:I21', format: { numberFormat: '$#,##0.00' } }] };
-    const repair = { message: 'Sales with calculated totals', script: `write([${JSON.stringify(headers)}]);
-      writeFormulas(Array.from({length:20}, (_,i) => ['=DATE(2023,1,'+(i+2)+')']),1,0);
-      write(${JSON.stringify(inputs)},1,1);
-      writeFormulas(Array.from({length:20}, (_,i) => ['=G'+(i+2)+'*H'+(i+2)]),1,8);
-      table('A1:I21'); format('A2:A21',{numberFormat:'yyyy-mm-dd',autofitColumns:true}); format('I2:I21',{numberFormat:'$#,##0.00'});` };
+    const repair = { message: 'Sales with calculated totals', script: `const data = ${JSON.stringify(cells)};
+      for (const row of data.slice(1)) { row[0] = {date:row[0]}; row[8] = {formula:row[8]}; }
+      table(write(data)); format('I2:I21',{numberFormat:'$#,##0.00'});` };
     const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(reply(first)).mockResolvedValueOnce(reply(repair));
     const { actions } = await generateAnswer({ selection: emptySheet, prompt: 'Create a 20-row sales table with dates and totals', history: [] }, 'test', 'gemini-test', signal, fetcher);
     const reason = JSON.parse(JSON.parse(String(fetcher.mock.calls[1][1]?.body)).input).validation_feedback.reason;
     expect(reason).toContain('A2 is date text');
     expect(reason).toContain('I2 contains formula text');
     expect(actions[1]).toMatchObject({ kind: 'formulas', range: 'A2:A21', cells: inputs.map((_, i) => [`=DATE(2023,1,${i + 2})`]) });
-    expect(actions[3]).toMatchObject({ kind: 'formulas', range: 'I2:I21', cells: inputs.map((_, i) => [`=G${i + 2}*H${i + 2}`]) });
-    expect(actions[4]).toMatchObject({ kind: 'table', range: 'A1:I21' });
+    expect(actions[2]).toMatchObject({ kind: 'format', range: 'A2:A21', format: { numberFormat: 'yyyy-mm-dd', autofitColumns: true } });
+    expect(actions[4]).toMatchObject({ kind: 'formulas', range: 'I2:I21', cells: inputs.map((_, i) => [`=G${i + 2}*H${i + 2}`]) });
+    expect(actions[5]).toMatchObject({ kind: 'table', range: 'A1:I21' });
   });
 
   it('preserves existing table data and explicitly requested text at an offset address', async () => {
@@ -83,7 +83,62 @@ describe('Worksheet programs', () => {
     const mixed = `write(${JSON.stringify(grid)}); table('BI12:BJ13'); format('BI13:BJ13',{numberFormat:'@'});`;
     expect((await program(mixed)).actions[0]).toMatchObject({ kind: 'values', cells: grid });
     await expect(program(mixed + `format('BJ13',{numberFormat:'$#,##0.00'});`)).rejects.toThrow('BJ13 contains formula text');
-    await expect(program(`write([['Formula example'],['=G2*H2']]); table('BI12:BI13');`)).resolves.toMatchObject({ actions: [{ kind: 'values' }, { kind: 'table' }] });
+    await expect(program(`write([['Formula example'],[{text:'=G2*H2'}]]); table('BI12:BI13');`)).resolves.toMatchObject({ actions: [{ kind: 'values' }, { kind: 'table' }] });
+  });
+
+  it('compiles the same typed matrix in direct JSON and scripts, with arbitrary labels or no headers', async () => {
+    const row = [{ text: '00123' }, true, { text: '=1+2' }, { text: '3/4/25' }, 3.5, { date: '2024-02-29' }, { formula: '=BM14*2' }];
+    const typed = [row, row];
+    const direct = { message: 'Observations', actions: [{ kind: 'values', startCell: 'BI14', cells: typed }] };
+    const answer = await generateAnswer({ selection: snapshot, history: [], prompt: 'Write observations' }, 'test', 'gemini-test', signal, async () => reply(direct));
+    expect((await program(`write(${JSON.stringify(typed)},2);`)).actions).toEqual(answer.actions);
+    expect(answer.actions).toMatchObject([
+      { kind: 'values', range: 'BI14:BM15', cells: Array(2).fill(['00123', true, '=1+2', '3/4/25', 3.5]) },
+      { kind: 'formulas', range: 'BN14:BN15', cells: [['=DATE(2024,2,29)'], ['=DATE(2024,2,29)']] },
+      { kind: 'format', range: 'BN14:BN15' }, { kind: 'formulas', range: 'BO14:BO15', cells: [['=BM14*2'], ['=BM14*2']] },
+    ]);
+    expect(needsFormulaReview(answer.actions, snapshot)).toBe(true);
+    for (const headers of [['出発', '指標'], ['x', 'y']]) {
+      const cells = [headers, [{ date: '2026-01-31' }, { formula: '=1+2' }]];
+      const step = { message: 'Records', actions: [{ kind: 'table', startCell: 'BI12', cells }] };
+      const table = await generateAnswer({ selection: snapshot, history: [], prompt: 'Create a table' }, 'test', 'gemini-test', signal, async () => reply(step));
+      expect(table.actions.map(action => action.kind)).toEqual(['values','formulas','format','formulas','table']);
+    }
+  });
+
+  it('refuses invalid tags, invalid dates and expansions over the operation limit without proposing a partial edit', async () => {
+    for (const value of [{ date: '2025-02-29' }, { date: '2/3/25' }, { date: '1899-12-30' }, { formula: '2+2' }, { formula: '=2+2', text: 'also text' }, { arbitrary: true }]) {
+      await expect(program(`write([[3,${JSON.stringify(value)}]])`)).rejects.toThrow();
+    }
+    await expect(program(`write([[{formula:'=2'},{text:'q'},{date:'2025-02-28'}],[{text:'x'},{formula:'=2'},{text:'y'}],[{date:'2025-03-01'},{text:'z'},{formula:'=3'}]])`)).rejects.toThrow('at most 8');
+    await expect(program(`write([['=1+2','2/3/25']])`)).rejects.toThrow(/BI12 contains formula text.*BJ12 is date text/);
+  });
+
+  it('preserves the value, formula and date positions across every 2-by-2 type layout', () => {
+    const choices = [7, { formula: '=1+2' }, { date: '2024-11-03' }] as const;
+    const expectedValues = [7, '=1+2', '=DATE(2024,11,3)'];
+    const top = parseRange('BK16');
+    for (let layout = 0; layout < 3 ** 4; layout++) {
+      const types = Array.from({ length: 4 }, (_, i) => Math.floor(layout / 3 ** i) % 3);
+      const entries = types.map(type => choices[type]);
+      const cells = [entries.slice(0, 2), entries.slice(2)];
+      const plan = validateGeneratedPlan({ message: 'Grid', actions: [{ kind: 'values', startCell: 'BK16', cells }] }, snapshot);
+      const seen = new Set<number>(), dates = new Set<number>();
+      for (const action of plan.actions) {
+        const bounds = parseRange(action.range);
+        for (let r = 0; r < bounds.rows; r++) for (let c = 0; c < bounds.cols; c++) {
+          const i = (bounds.startRow - top.startRow + r) * 2 + bounds.startCol - top.startCol + c;
+          if (action.kind === 'format') { dates.add(i); continue; }
+          if (action.kind !== 'formulas' && action.kind !== 'values') throw Error('Unexpected grid operation');
+          expect(seen.has(i)).toBe(false);
+          seen.add(i);
+          expect(action.kind).toBe(types[i] === 0 ? 'values' : 'formulas');
+          expect(action.cells[r][c]).toBe(expectedValues[types[i]]);
+        }
+      }
+      expect(seen).toEqual(new Set([0, 1, 2, 3]));
+      expect(dates).toEqual(new Set(types.flatMap((type, i) => type === 2 ? [i] : [])));
+    }
   });
 
   it('expands an anchored data table into a validated write and native table, keeping the supplied caption', async () => {
@@ -198,10 +253,10 @@ describe('Worksheet programs', () => {
     expect(second.workbook_context.address).toBe('BI12:BO23');
     const invalid = vi.fn<typeof fetch>(async () => reply(bad));
     await expect(generateAnswer(request,'test','gemini-test',signal,invalid)).rejects.toThrow('Automatic correction');
-    expect(invalid).toHaveBeenCalledTimes(2);
+    expect(invalid).toHaveBeenCalledTimes(3);
     invalid.mockClear();
     await expect(generateAnswer({...request,selection:null},'test','gemini-test',signal,invalid)).rejects.toThrow('needs shared cells');
-    expect(invalid).toHaveBeenCalledOnce();
+    expect(invalid).toHaveBeenCalledTimes(3);
   });
 
   it('recovers from truncated output with a compact script', async () => {

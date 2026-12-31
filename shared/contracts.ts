@@ -31,7 +31,7 @@ export function columnName(index: number): string {
   return result;
 }
 
-export function matrixRange(startCell: string, cells: Matrix): string {
+export function matrixRange(startCell: string, cells: readonly (readonly unknown[])[]): string {
   const start = parseRange(startCell);
   if (start.rows !== 1 || start.cols !== 1) throw new Error('startCell must be a single local cell address.');
   const height = cells.length, width = cells[0]?.length;
@@ -78,14 +78,14 @@ const cellActionSchema = z.object({
   range: rangeSchema,
   kind: z.enum(['values', 'formulas']),
   cells: matrixSchema,
-}).superRefine((action, ctx) => {
+}).strict().superRefine((action, ctx) => {
   let range: ReturnType<typeof parseRange>;
   try { range = parseRange(action.range); } catch { return; }
   if (action.cells.length !== range.rows || action.cells.some((row) => row.length !== range.cols)) {
     ctx.addIssue({ code: 'custom', message: 'Proposed cells do not match the target range.' });
   }
-  if (action.kind === 'formulas' && action.cells.some((row) => row.some((v) => typeof v !== 'string' || !v.startsWith('=')))) {
-    ctx.addIssue({ code: 'custom', message: 'Formula changes must contain Excel formulas starting with =.' });
+  if (action.kind === 'formulas' && action.cells.some((row) => row.some((v) => typeof v !== 'string' || !v.startsWith('=') || v.length < 2 || v.length > 8192))) {
+    ctx.addIssue({ code: 'custom', message: 'Formula changes must contain Excel formulas starting with = and at most 8,192 characters.' });
   }
 });
 export const chartActionSchema = z.object({
@@ -95,8 +95,8 @@ export const chartActionSchema = z.object({
   chartType: z.enum(['column', 'bar', 'line', 'pie']),
   title: z.string().min(1).max(160),
   categories: rangeSchema,
-  series: z.array(z.object({ name: z.string().min(1).max(80), range: rangeSchema })).min(1).max(6),
-});
+  series: z.array(z.object({ name: z.string().min(1).max(80), range: rangeSchema }).strict()).min(1).max(6),
+}).strict();
 export type ChartAction = z.infer<typeof chartActionSchema>;
 const colorSchema = z.string().regex(/^#[0-9a-f]{6}$/i);
 export const cellFormatSchema = z.object({
@@ -109,23 +109,23 @@ export const cellFormatSchema = z.object({
   horizontalAlignment: z.enum(['left', 'center', 'right']).optional(),
   wrapText: z.boolean().optional(),
   autofitColumns: z.boolean().optional(),
-}).refine((format) => Object.values(format).some((value) => value !== undefined), 'Specify at least one formatting property.');
+}).strict().refine((format) => Object.values(format).some((value) => value !== undefined), 'Specify at least one formatting property.');
 export type CellFormat = z.infer<typeof cellFormatSchema>;
 export const formatActionSchema = z.object({
   kind: z.literal('format'), label: z.string().min(1).max(160), range: sheetRangeSchema, format: cellFormatSchema,
-});
-const tableActionSchema = z.object({ kind: z.literal('table'), label: z.string().min(1).max(160), range: rangeSchema });
+}).strict();
+const tableActionSchema = z.object({ kind: z.literal('table'), label: z.string().min(1).max(160), range: rangeSchema }).strict();
 const fieldName = z.string().min(1).max(255);
 const pivotActionSchema = z.object({
   kind: z.literal('pivot'), label: z.string().min(1).max(160), range: sheetRangeSchema,
   rows: z.array(fieldName).max(8).default([]), columns: z.array(fieldName).max(8).default([]),
-  measures: z.array(z.object({ field: fieldName, aggregate: z.enum(['sum', 'count', 'average', 'min', 'max']) })).min(1).max(6),
+  measures: z.array(z.object({ field: fieldName, aggregate: z.enum(['sum', 'count', 'average', 'min', 'max']) }).strict()).min(1).max(6),
 }).strict();
 export type PivotAction = z.infer<typeof pivotActionSchema>;
 export const actionSchema = z.discriminatedUnion('kind', [cellActionSchema, chartActionSchema, formatActionSchema, tableActionSchema, pivotActionSchema]);
 export type Action = z.infer<typeof actionSchema>;
 const draftSchema = z.object({ language: z.enum(['power-query-m', 'vba']), code: z.string().trim().min(1).max(16000) }).strict();
-export const answerSchema = z.object({ message: z.string().min(1).max(16000), actions: z.array(actionSchema).max(MAX_ACTIONS), draft: draftSchema.optional() })
+export const answerSchema = z.object({ message: z.string().min(1).max(16000), actions: z.array(actionSchema).max(MAX_ACTIONS), draft: draftSchema.optional() }).strict()
   .refine(answer => !answer.draft || !answer.actions.length, 'A code draft is for manual use and cannot include workbook actions.');
 export type Answer = z.infer<typeof answerSchema>;
 
