@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { strFromU8, unzipSync } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 
 const root = path.resolve('.taste-skill');
 const sourceFile = await fs.readFile(new URL('../tests/fixtures/edited-copy-source.xlsx', import.meta.url));
@@ -25,7 +25,7 @@ const officeStub = `
     onReady: (callback) => callback({ host: 'Excel' }),
     context: { get officeTheme() { return window.__officeMockTheme; }, requirements: { isSetSupported: () => true },
       document: { addHandlerAsync() {}, removeHandlerAsync() {}, getFileAsync(type, options, cb) {
-        const data = Uint8Array.from(atob('${sourceFile.toString('base64')}'), char => char.charCodeAt(0));
+        const data = Uint8Array.from(atob(window.__exportSource ?? '${sourceFile.toString('base64')}'), char => char.charCodeAt(0));
         cb({status:'ok',value:{size:data.length, sliceCount:Math.ceil(data.length / 4096), getSliceAsync(i, done) {
           done({status:'ok',value:{data:data.slice(i*4096,(i+1)*4096)}});
         }, closeAsync(done) { window.__fileClosed = true; done({status:'ok'}); }}});
@@ -272,15 +272,18 @@ try {
     await click('.proposal-heading');
     assert.equal(await evaluate('document.querySelector(".change-report").open'), true);
     assert.deepEqual(await evaluate('Array.from(document.querySelector(".comparison-table tbody tr").cells, c => c.textContent)'), ['F2','1890','=D2*E2']);
-    assert.equal(await evaluate('getComputedStyle(document.querySelector(".comparison-table .formula-cell")).backgroundColor'), 'rgb(25, 76, 64)');
+    const theme = width === 1440 ? 'light' : 'dark';
+    await mediaTheme(theme);
+    await hasTheme(theme);
+    assert.deepEqual(await evaluate(`(() => { const cell = document.querySelector('.comparison-table .formula-cell'); const style = getComputedStyle(cell); return [style.color, style.backgroundColor === getComputedStyle(cell.previousElementSibling).backgroundColor]; })()`), [theme === 'light' ? 'rgb(33, 99, 68)' : 'rgb(140, 219, 181)', true]);
     await click('.proposal .primary-button');
     await wait('document.querySelector(".proposal .secondary-button")?.textContent.includes("Undo cell edit")');
     await wait('document.querySelectorAll(".spreadsheet .formula-cell").length === 8');
-    assert.deepEqual(await evaluate(`(() => { const button = document.querySelector('[aria-label="F2: 1890, formula"]'); const style = getComputedStyle(button); return [button.title, style.color, style.backgroundColor]; })()`), ['=D2*E2', 'rgb(255, 255, 255)', 'rgb(25, 76, 64)']);
+    assert.deepEqual(await evaluate(`(() => { const button = document.querySelector('[aria-label="F2: 1890, formula"]'); const style = getComputedStyle(button); return [button.title, style.color, style.backgroundColor]; })()`), ['=D2*E2', 'rgb(33, 99, 68)', 'rgb(232, 243, 236)']);
     await click('.proposal .secondary-button');
     await wait('document.querySelector(".proposal .primary-button").textContent === "Undone"');
     await wait('!document.querySelector(".spreadsheet .formula-cell")');
-    assert.equal(await evaluate(`getComputedStyle(document.querySelector('[aria-label="F2: 1890"]')).backgroundColor`), 'rgb(232, 243, 236)', 'Undo reveals original custom fill');
+    assert.deepEqual(await evaluate(`(() => { const style = getComputedStyle(document.querySelector('[aria-label="F2: 1890"]')); return [style.color, style.backgroundColor]; })()`), ['rgb(23, 63, 45)', 'rgb(232, 243, 236)'], 'Undo restores the original text color and preserves the custom fill');
     await click('[aria-label="New conversation"]');
     for (const type of (width === 1440 ? ['column', 'bar', 'line', 'pie'] : ['column'])) {
       await submit(`Create a ${type} chart of revenue`);
@@ -474,13 +477,31 @@ try {
   for (const part of ['xl/worksheets/sheet2.xml','xl/charts/chart1.xml']) assert.deepEqual(editedParts[part], originalParts[part], `Preserved ${part}`);
   const copiedStyles = strFromU8(editedParts['xl/styles.xml']);
   assert.ok(copiedStyles.includes(strFromU8(originalParts['xl/styles.xml']).match(/<fonts .*?<\/cellStyles>/s)[0]), 'Original fonts, fills, formats and named styles preserved');
-  assert.match(copiedStyles, /<dxfs count="1"><dxf><font><color rgb="FFFFFFFF"\/><\/font><fill><patternFill><bgColor rgb="FF194C40"/);
+  const textStyle = '<dxf><font><color rgb="FF216344"/></font></dxf>';
+  assert.ok(copiedStyles.includes(`<dxfs count="1">${textStyle}</dxfs>`), 'The formula rule specifies only font color');
   assert.match(strFromU8(editedParts['xl/worksheets/sheet1.xml']), /<conditionalFormatting sqref="I5"><cfRule type="expression" dxfId="0" priority="1"><formula>_xlfn\.ISFORMULA\(I5\)<\/formula>/);
   const insertedChart = strFromU8(editedParts['xl/charts/chart2.xml']);
   assert.match(insertedChart, /'Sheet1'!\$G\$5:\$G\$7/);
   assert.match(insertedChart, /Revenue &amp; units/);
   assert.match(strFromU8(editedParts['xl/worksheets/sheet1.xml']), /<f>G5\*2<\/f>/);
   await fs.writeFile(path.join(root, 'verified-edited-copy.xlsx'), editedFile);
+  await click('[aria-label="New conversation"]');
+
+  // Two rules share the old style. Only the formula highlight should move to the new style.
+  const legacyParts = unzipSync(sourceFile);
+  const legacyStyle = '<dxf><font><color rgb="FFFFFFFF"/></font><fill><patternFill><bgColor rgb="FF194C40"/></patternFill></fill></dxf>';
+  legacyParts['xl/styles.xml'] = strToU8(strFromU8(legacyParts['xl/styles.xml']).replace('<dxfs count="0"/>', `<dxfs count="1">${legacyStyle}</dxfs>`));
+  const legacyGroup = '<conditionalFormatting sqref="I5:I9"><cfRule type="expression" dxfId="0" priority="1"><formula>_xlfn.ISFORMULA(I5)</formula></cfRule><cfRule type="expression" dxfId="0" priority="2"><formula>I5&gt;100</formula></cfRule></conditionalFormatting>';
+  legacyParts['xl/worksheets/sheet1.xml'] = strToU8(strFromU8(legacyParts['xl/worksheets/sheet1.xml']).replace('<pageMargins ', `${legacyGroup}<pageMargins `));
+  await evaluate(`window.__exportSource = '${Buffer.from(zipSync(legacyParts)).toString('base64')}'; window.__openedCopy = null`);
+  await submit('Chart in an edited copy');
+  await click('.proposal .secondary-button');
+  await wait('window.__openedCopy');
+  const upgradedParts = unzipSync(Buffer.from(await evaluate('window.__openedCopy'), 'base64'));
+  const upgradedSheet = strFromU8(upgradedParts['xl/worksheets/sheet1.xml']);
+  assert.ok(strFromU8(upgradedParts['xl/styles.xml']).includes(`<dxfs count="2">${legacyStyle}${textStyle}</dxfs>`));
+  assert.ok(upgradedSheet.includes(legacyGroup.replace('dxfId="0"', 'dxfId="1"')), 'The legacy highlight changed in place without touching the other rule');
+  assert.equal(upgradedSheet.match(/<conditionalFormatting /g).length, 1);
   await click('[aria-label="New conversation"]');
   await evaluate('window.__officeRanges["C4:G14"].values[1][4] = 99; window.__openedCopy = null');
   await submit('Chart in an edited copy');
@@ -580,6 +601,7 @@ try {
   await click('.formula-command');
   await wait('document.querySelector(".toast")?.textContent.includes("C4:G14")');
   assert.equal(await evaluate('window.__officeRanges["C4:G14"].conditionalFormats.items[0].custom.rule.formulaR1C1'), '=ISFORMULA(RC)');
+  assert.deepEqual(await evaluate('(() => { const {font, fill} = window.__officeRanges["C4:G14"].conditionalFormats.items[0].custom.format; return [font.color, fill.color ?? null]; })()'), ['#216344', null]);
   assert.equal(requests.length, chatsBeforeHighlight, 'Existing cells can be highlighted without Gemini or a key');
   await openSettings();
   assert.equal(await evaluate('document.querySelector("#model").value'), 'gemini-3.5-flash-lite');

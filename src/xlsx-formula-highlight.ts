@@ -1,6 +1,20 @@
-import { columnName, contains, parseRange } from '../shared/contracts';
-import { FORMULA_FILL, FORMULA_TEXT } from './formula-highlight';
+import { columnName, contains, intersects, parseRange } from '../shared/contracts';
+import { FORMULA_TEXT, LEGACY_FORMULA_FILL } from './formula-highlight';
 import { add, children, relationships, relPath, spreadsheet, XlsxPackage } from './xlsx-package';
+
+function hasOnlyFontColor(style: Element, rgb: string) {
+  const font = children(style, 'font')[0];
+  return font?.children.length === 1 && children(font, 'color')[0]?.getAttribute('rgb')?.toUpperCase() === rgb;
+}
+
+function isLegacyHighlightStyle(style: Element) {
+  if (style.children.length !== 2 || !hasOnlyFontColor(style, 'FFFFFFFF')) return false;
+  const fill = children(style, 'fill')[0];
+  const pattern = fill && children(fill, 'patternFill')[0];
+  if (!pattern || pattern.children.length !== 1 || !['', 'solid'].includes(pattern.getAttribute('patternType') ?? '')) return false;
+  const color = pattern.children[0];
+  return ['fgColor', 'bgColor'].includes(color.localName) && color.getAttribute('rgb')?.toUpperCase() === `FF${LEGACY_FORMULA_FILL.slice(1)}`;
+}
 
 function differentialStyle(pkg: XlsxPackage, bookPath: string) {
   const rel = children(pkg.xml(relPath(bookPath)), 'Relationship').find(node => node.getAttribute('Type') === `${relationships}/styles`);
@@ -18,31 +32,42 @@ function differentialStyle(pkg: XlsxPackage, bookPath: string) {
     dxfs = add(styles, 'dxfs'); styles.insertBefore(dxfs, next ?? null);
   }
   const existing = children(dxfs, 'dxf');
-  const style = add(dxfs, 'dxf');
-  add(add(style, 'font'), 'color', { rgb: `FF${FORMULA_TEXT.slice(1)}` });
-  const pattern = add(add(style, 'fill'), 'patternFill');
-  // Excel stores the solid highlight of a differential format as bgColor.
-  add(pattern, 'bgColor', { rgb: `FF${FORMULA_FILL.slice(1)}` });
-  const match = existing.findIndex(item => item.isEqualNode(style));
-  if (match >= 0) { style.remove(); return String(match); }
-  dxfs.setAttribute('count', String(existing.length + 1));
-  pkg.save(stylePath);
-  return String(existing.length);
+  const legacyIds = new Set(existing.flatMap((style, i) => isLegacyHighlightStyle(style) ? [String(i)] : []));
+  const rgb = `FF${FORMULA_TEXT.slice(1)}`;
+  let index = existing.findIndex(style => style.children.length === 1 && hasOnlyFontColor(style, rgb));
+  if (index === -1) {
+    index = existing.length;
+    const style = add(dxfs, 'dxf');
+    add(add(style, 'font'), 'color', { rgb });
+    dxfs.setAttribute('count', String(index + 1));
+    pkg.save(stylePath);
+  }
+  return { dxfId: String(index), legacyIds };
 }
 
 function formulaFor(address: string) {
   const { startRow, startCol } = parseRange(address);
-  return `_xlfn.ISFORMULA(${columnName(startCol)}${startRow + 1})`;
+  return `ISFORMULA(${columnName(startCol)}${startRow + 1})`;
 }
 
 export function highlightCopyFormulas(pkg: XlsxPackage, bookPath: string, sheet: Element, addresses: string[]) {
   if (!addresses.length) return;
-  const dxfId = differentialStyle(pkg, bookPath);
+  const { dxfId, legacyIds } = differentialStyle(pkg, bookPath);
+  const targets = addresses.map(parseRange);
   const covered = children(sheet, 'conditionalFormatting').flatMap(group => {
     const refs = (group.getAttribute('sqref') ?? '').trim().split(/\s+/);
-    if (!refs[0] || !children(group, 'cfRule').some(rule => rule.getAttribute('type') === 'expression' && rule.getAttribute('dxfId') === dxfId &&
-      children(rule, 'formula')[0]?.textContent?.toUpperCase() === formulaFor(refs[0]).toUpperCase())) return [];
-    return refs.map(parseRange);
+    const rules = children(group, 'cfRule').filter(rule => {
+      const id = rule.getAttribute('dxfId') ?? '';
+      return rule.getAttribute('type') === 'expression' && !['1', 'true'].includes(rule.getAttribute('stopIfTrue') ?? '') && (id === dxfId || legacyIds.has(id));
+    });
+    if (!refs[0] || !rules.length) return [];
+    const ranges = refs.map(parseRange);
+    if (!ranges.some(range => targets.some(target => intersects(range, target)))) return [];
+    const expected = formulaFor(refs[0]);
+    const matching = rules.filter(rule => children(rule, 'formula')[0]?.textContent?.trim().replace(/^=?(?:_xlfn\.)?/i, '').toUpperCase() === expected);
+    // Repoint only matching rules. Other worksheets or conditions may share the old style.
+    for (const rule of matching) rule.setAttribute('dxfId', dxfId);
+    return matching.length ? ranges : [];
   });
   const missing = addresses.filter(address => !covered.some(range => contains(range, parseRange(address))));
   if (!missing.length) return;
@@ -56,6 +81,6 @@ export function highlightCopyFormulas(pkg: XlsxPackage, bookPath: string, sheet:
     const group = add(sheet, 'conditionalFormatting', { sqref: address });
     sheet.insertBefore(group, next ?? null);
     const rule = add(group, 'cfRule', { type: 'expression', dxfId, priority: String(i + 1) });
-    add(rule, 'formula').textContent = formulaFor(address);
+    add(rule, 'formula').textContent = `_xlfn.${formulaFor(address)}`;
   });
 }

@@ -2,7 +2,7 @@ import { type Action, type Cell, type CellFormat, type ChartAction, type Matrix,
 import { sampleData } from '../shared/sample-data';
 import { backupCells, checkOtherCells, checkUndoTarget, checkWrittenCells, isCellWrite, summarizeChanges, WriteQueue, type CellBackup, type ChangeReport } from './change-report';
 import { captureExcelUndo, undoInExcel, UnconfirmedWrite } from './excel-undo';
-import { formulaHighlightRanges, highlightExcelFormulas, missingFormulaHighlights } from './formula-highlight';
+import { formulaHighlightRanges, queueFormulaHighlights } from './formula-highlight';
 export { UnconfirmedWrite } from './excel-undo';
 export { sampleData } from '../shared/sample-data';
 
@@ -345,7 +345,7 @@ export class ExcelWorkbook extends WorkbookSession implements Workbook {
         }
       }
       let reversible = await captureExcelUndo(context, sheet, blocks);
-      const highlights = canHighlight ? await missingFormulaHighlights(context, sheet, highlightRanges) : [];
+      if (canHighlight) await queueFormulaHighlights(context, sheet, highlightRanges);
       this.invalidateUndoFor(actions);
       let chartIndex = 0;
       for (const action of actions) {
@@ -385,7 +385,6 @@ export class ExcelWorkbook extends WorkbookSession implements Workbook {
         else if (action.kind === 'formulas') target.formulas = action.cells;
         else target.values = action.cells.map(row => row.map(excelLiteral));
       }
-      for (const address of highlights) highlightExcelFormulas(sheet.getRange(address));
       try { await context.sync(); }
       catch { throw new UnconfirmedWrite('Excel could not confirm all changes. Check the target cells, tables, charts and any new worksheets before making a new request; some changes may have applied.'); }
       try {

@@ -31,7 +31,7 @@ export function demoAnswer(prompt: string, selection: Selection | null, agent?: 
     return { message: `Revenue by region\n${totals}\n\nSource: ${selection.sheetName}!${stats.range}, grouped by ${stats.groupBy}.`, actions: [] };
   }
   if (/formulas?/i.test(prompt) && /highlight|colou?r|dark|distinguish/i.test(prompt)) {
-    return { message: 'Formula results have a dark green fill and white text. Fixed values keep their own colors.', actions: [{ kind: 'format', label: 'Highlight formula cells', range: selection.address, format: { highlightFormulas: true } }] };
+    return { message: 'Formula results will appear in green text. Cell backgrounds and fixed values keep their existing formatting.', actions: [{ kind: 'format', label: 'Color formula text', range: selection.address, format: { highlightFormulas: true } }] };
   }
   if (/colou?r|format|style|bold/i.test(prompt)) {
     const header = `${columnName(range.startCol)}${range.startRow + 1}:${columnName(range.endCol)}${range.startRow + 1}`;

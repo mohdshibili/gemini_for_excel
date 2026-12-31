@@ -115,7 +115,6 @@ svg { flex-shrink: 0; }
 .spreadsheet td button:focus-visible { outline-offset: -3px; }
 .spreadsheet td.numeric button { text-align: right; font-variant-numeric: tabular-nums; }
 .fx-mark { float: left; margin-right: 5px; font: italic 11px Georgia, serif; }
-.spreadsheet .formula-cell button:focus-visible { outline-color: var(--formula-text); }
 .spreadsheet .selected { background: var(--selection); }
 .spreadsheet .data-header { background: var(--selection-header); color: var(--ink); }
 .spreadsheet .data-header button { font-weight: 500; }
@@ -180,7 +179,7 @@ svg { flex-shrink: 0; }
 .edit-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 6px; }
 .edit-options + .composer-footnote { margin-top: 0; }
 .formula-command { color: var(--muted); gap: 5px; }
-.formula-command span { background: var(--formula-fill); color: var(--formula-text); border-radius: 3px; padding: 2px 4px; font: italic 11px Georgia, serif; }
+.formula-command span { color: var(--green); padding: 2px 4px; font: italic 11px Georgia, serif; }
 
 /* Replies and changes use the same readable hierarchy in either theme. */
 .messages { padding: 0 14px; }
@@ -214,11 +213,11 @@ svg { flex-shrink: 0; }
 .proposal-table td, .proposal-table th { white-space: nowrap; padding: 4px 7px; border-bottom: 1px solid var(--line); text-align: left; line-height: 1.4; }
 .proposal-table td { color: var(--ink); }
 .proposal-table td.numeric { text-align: right; font-variant-numeric: tabular-nums; }
-.proposal-table td.formula-cell { font-family: 'Cascadia Code', Consolas, monospace; background: var(--formula-fill); color: var(--formula-text); }
+.proposal-table td.formula-cell { font-family: 'Cascadia Code', Consolas, monospace; color: var(--green); }
 .proposal-table th { font-size: 10px; font-weight: 400; color: var(--muted); background: var(--surface-raised); }
 .proposal-table thead th { position: sticky; top: 0; z-index: 1; font-weight: 500; }
 .proposal-table tbody th { width: 26px; text-align: right; border-right: 1px solid var(--line); }
-.proposal-table tbody tr:hover td:not(.formula-cell) { background: var(--surface-raised); }
+.proposal-table tbody tr:hover td { background: var(--surface-raised); }
 .proposal-actions { padding: 5px 8px; display: flex; flex-wrap: wrap; gap: 3px 6px; align-items: center; }
 .proposal-actions .primary-button, .proposal-actions .secondary-button { min-height: var(--chat-control); padding: 4px 8px; gap: 5px; border-radius: 6px; }
 .copy-proposal { margin: 1px 6px; font-size: 11px; color: var(--muted); }

@@ -8,7 +8,7 @@ The browser preview includes an interactive sample workbook and clearly labeled 
 
 Use the **sun / moon button** at the top of the assistant to switch between light and dark. **Settings → Appearance** also offers **Auto**, which follows Excel's theme when supported and otherwise your system. The theme choice is saved on this device. Chat, change previews, charts, and settings all follow the selected theme.
 
-Formula cells written by Gemini have a **dark green fill and white text**. To color existing formulas, choose **Whole sheet** (used cells) or **Selection**, then **Highlight formulas** below the prompt. No API key is needed for this button. On ExcelApi 1.6+ the highlight is a saved conditional formatting rule: formulas stay highlighted when recalculated, and entering a fixed value reveals the cell’s original style. Text such as `=A1` stored as a literal is not highlighted. Edited `.xlsx` copies also include the rule for new formula cells.
+Gemini highlights formula results with **dark green text** and preserves each cell’s background. To color existing formulas or update an older filled highlight, choose **Whole sheet** (used cells) or **Selection**, then **Highlight formulas** below the prompt. No API key is needed. On ExcelApi 1.6+ the saved conditional formatting rule follows recalculation; replacing a formula with a fixed value reveals the original font color. Literal text such as `=A1` keeps its formatting. Edited `.xlsx` copies use the same text-only rule for formula writes.
 
 ## Start locally
 

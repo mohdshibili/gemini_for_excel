@@ -1,7 +1,7 @@
 import { contains, parseRange, type Action } from '../shared/contracts';
 
-export const FORMULA_FILL = '#194C40';
-export const FORMULA_TEXT = '#FFFFFF';
+export const FORMULA_TEXT = '#216344';
+export const LEGACY_FORMULA_FILL = '#194C40';
 
 // Implicit highlighting stays within formula writes. An explicit request can also
 // cover existing cells; a larger rule in the same proposal covers smaller targets.
@@ -17,18 +17,18 @@ export function formulaHighlightRanges(actions: Action[]): string[] {
   return targets.filter(target => !targets.some(other => other !== target && contains(other.bounds, target.bounds))).map(target => target.address);
 }
 
-// Conditional formats persist with the workbook, so check Excel, not a pane-local
-// cache. A rule merely overlapping a target does not cover the entire target.
-export async function missingFormulaHighlights(context: Excel.RequestContext, sheet: Excel.Worksheet, addresses: string[]) {
-  if (!addresses.length) return [];
+// Read persisted rules before the write batch. Upgrade the old rule itself: a new
+// font-only rule on top would still let the old conditional fill show through.
+export async function queueFormulaHighlights(context: Excel.RequestContext, sheet: Excel.Worksheet, addresses: string[]) {
+  if (!addresses.length) return;
   const targets = addresses.map(address => {
     const formats = sheet.getRange(address).conditionalFormats;
-    formats.load('items/type');
+    formats.load('items/type,items/stopIfTrue');
     return { address, formats };
   });
   await context.sync();
   const checks = targets.map(({ address, formats }) => {
-    const rules = formats.items.filter(item => item.type === 'Custom').map(item => {
+    const rules = formats.items.filter(item => item.type === 'Custom' && item.stopIfTrue === false).map(item => {
       const { rule, format } = item.custom;
       rule.load('formulaR1C1');
       format.fill.load('color');
@@ -40,20 +40,26 @@ export async function missingFormulaHighlights(context: Excel.RequestContext, sh
     return { address, rules };
   });
   if (checks.some(check => check.rules.length)) await context.sync();
-  return checks.filter(({ address, rules }) => {
+  const missing: string[] = [];
+  for (const { address, rules } of checks) {
     const target = parseRange(address);
-    return !rules.some(({ rule, format, range }) => !range.isNullObject &&
-      /^=?ISFORMULA\(R(?:\[0\])?C(?:\[0\])?\)$/i.test(rule.formulaR1C1) &&
-      format.fill.color?.toUpperCase() === FORMULA_FILL && format.font.color?.toUpperCase() === FORMULA_TEXT &&
-      range.rowIndex <= target.startRow && range.rowIndex + range.rowCount > target.endRow &&
-      range.columnIndex <= target.startCol && range.columnIndex + range.columnCount > target.endCol);
-  }).map(check => check.address);
-}
-
-export function highlightExcelFormulas(target: Excel.Range) {
-  const condition = target.conditionalFormats.add('Custom');
-  condition.custom.rule.formulaR1C1 = '=ISFORMULA(RC)';
-  condition.custom.format.fill.color = FORMULA_FILL;
-  condition.custom.format.font.color = FORMULA_TEXT;
-  condition.stopIfTrue = false;
+    let covered = false;
+    for (const { rule, format, range } of rules) {
+      if (!/^=?(?:_xlfn\.)?ISFORMULA\(R(?:\[0\])?C(?:\[0\])?\)$/i.test(rule.formulaR1C1)) continue;
+      const fill = format.fill.color?.toUpperCase(), font = format.font.color?.toUpperCase();
+      if (fill === LEGACY_FORMULA_FILL && font === '#FFFFFF') {
+        format.fill.clear();
+        format.font.color = FORMULA_TEXT;
+      } else if (fill || font !== FORMULA_TEXT) continue;
+      if (!range.isNullObject && range.rowIndex <= target.startRow && range.rowIndex + range.rowCount > target.endRow &&
+          range.columnIndex <= target.startCol && range.columnIndex + range.columnCount > target.endCol) covered = true;
+    }
+    if (!covered) missing.push(address);
+  }
+  for (const address of missing) {
+    const condition = sheet.getRange(address).conditionalFormats.add('Custom');
+    condition.custom.rule.formulaR1C1 = '=ISFORMULA(RC)';
+    condition.custom.format.font.color = FORMULA_TEXT;
+    condition.stopIfTrue = false;
+  }
 }

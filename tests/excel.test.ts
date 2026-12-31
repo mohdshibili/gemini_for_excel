@@ -211,7 +211,7 @@ describe('Office.js writes', () => {
     await new ExcelWorkbook().apply([{ label: 'Formula', kind: 'formulas', range: 'B1', cells: [['=A1*2']] }], snapshot);
     expect(mock.target.formulas).toEqual([['=A1*2']]);
     expect(mock.target.values).toEqual([]);
-    expect(mock.conditional.rules).toMatchObject([{ address: 'B1', type: 'Custom', stopIfTrue: false, custom: { rule: { formulaR1C1: '=ISFORMULA(RC)' }, format: { fill: { color: '#194C40' }, font: { color: '#FFFFFF' } } } }]);
+    expect(mock.conditional.rules).toMatchObject([{ address: 'B1', type: 'Custom', stopIfTrue: false, custom: { rule: { formulaR1C1: '=ISFORMULA(RC)' }, format: { fill: { color: '' }, font: { color: '#216344' } } } }]);
   });
   it('reuses a covering live highlight across pane sessions without changing values or unrelated formatting rules', async () => {
     const mock = host();
@@ -227,6 +227,30 @@ describe('Office.js writes', () => {
     expect(existing.custom.format.fill.color).toBe('#FFCC00');
     expect(mock.original.format.fill.color).toBe('');
     expect(mock.original.values).toEqual(snapshot.values);
+  });
+  it('upgrades the old formula fill in place without clearing the cell fill or changing other rules', async () => {
+    const mock = host();
+    mock.original.format.fill.color = '#FFE5A0';
+    mock.original.format.font.color = '#39415F';
+    const rules = mock.conditional.collection('A1:B1');
+    const legacy = rules.add('Custom');
+    legacy.stopIfTrue = false;
+    legacy.custom.rule.formulaR1C1 = '=ISFORMULA(R[0]C[0])';
+    legacy.custom.format.fill.color = '#194C40';
+    legacy.custom.format.font.color = '#FFFFFF';
+    const other = rules.add('Custom');
+    other.stopIfTrue = false;
+    other.custom.rule.formulaR1C1 = legacy.custom.rule.formulaR1C1;
+    other.custom.format.fill.color = '#FADBA7';
+    other.custom.format.font.color = '#FFFFFF';
+
+    const action = { kind: 'format' as const, label: 'Highlight formulas', range: 'A1:B1', format: { highlightFormulas: true as const } };
+    await new ExcelWorkbook().apply([action], snapshot);
+    await new ExcelWorkbook().apply([action], snapshot);
+    expect(rules.items).toHaveLength(2);
+    expect(legacy.custom.format).toMatchObject({ fill: { color: '' }, font: { color: '#216344' } });
+    expect(other.custom.format).toMatchObject({ fill: { color: '#FADBA7' }, font: { color: '#FFFFFF' } });
+    expect(mock.original.format).toMatchObject({ fill: { color: '#FFE5A0' }, font: { color: '#39415F' } });
   });
   it('preserves formula writes on older Excel but explains when explicit highlighting is unavailable', async () => {
     const mock = host(); mock.supported.mockReturnValue(false);
