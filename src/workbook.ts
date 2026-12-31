@@ -2,6 +2,7 @@ import { type Action, type Cell, type CellFormat, type ChartAction, type Matrix,
 import { sampleData } from '../shared/sample-data';
 import { backupCells, checkOtherCells, checkUndoTarget, checkWrittenCells, isCellWrite, summarizeChanges, WriteQueue, type CellBackup, type ChangeReport } from './change-report';
 import { captureExcelUndo, undoInExcel, UnconfirmedWrite } from './excel-undo';
+import { formulaHighlightRanges, highlightExcelFormulas, missingFormulaHighlights } from './formula-highlight';
 export { UnconfirmedWrite } from './excel-undo';
 export { sampleData } from '../shared/sample-data';
 
@@ -24,6 +25,11 @@ abstract class WorkbookSession {
   protected lastEdit?: { report: ChangeReport; sheetId: string; blocks: CellBackup[] };
   get undoableReport() { return this.lastEdit?.report; }
   forgetUndo() { this.lastEdit = undefined; }
+  protected invalidateUndoFor(actions: Action[]) {
+    // Turning on the visual guide alone cannot change any cell contents.
+    const highlightOnly = actions.every(action => action.kind === 'format' && action.format.highlightFormulas && Object.keys(action.format).length === 1);
+    if (!highlightOnly) this.forgetUndo();
+  }
   protected withWriteLock<T>(work: () => Promise<T>) { return this.writes.run(work); }
   protected abstract applyPlan(actions: Action[], snapshot: Selection, blocks: CellBackup[]): Promise<boolean>;
   protected abstract restoreCells(sheetId: string, blocks: CellBackup[]): Promise<void>;
@@ -105,8 +111,9 @@ export class DemoWorkbook extends WorkbookSession implements Workbook {
   }
   private flags(address: string, cells: Matrix) {
     const range = parseRange(address);
-    return cells.map((row, r) => row.map((_, c) => this.formulaCells.has(`${range.startRow + r}:${range.startCol + c}`)));
+    return cells.map((row, r) => row.map((_, c) => this.hasFormula(range.startRow + r, range.startCol + c)));
   }
+  hasFormula(row: number, col: number) { return this.formulaCells.has(`${row}:${col}`); }
   private put(row: number, col: number, input: Cell, formula: boolean) {
     this.data[row] ??= Array<Cell>(6).fill('');
     this.formulas[row] ??= Array<Cell>(6).fill('');
@@ -137,7 +144,7 @@ export class DemoWorkbook extends WorkbookSession implements Workbook {
       if (action.kind === 'table' && this.tables.some(table => intersects(parseRange(table), range))) throw new Error('An existing table overlaps this destination. Choose empty cells or update the existing table.');
     }
     for (const block of blocks) block.wasFormula = this.flags(block.written.range, block.formulas);
-    this.lastEdit = undefined;
+    this.invalidateUndoFor(actions);
     for (const [index, action] of actions.entries()) {
       if (action.kind === 'pivot') continue; // Preflight above rejects the entire plan in the demo.
       const r = parseRange(action.range);
@@ -257,6 +264,11 @@ export class ExcelWorkbook extends WorkbookSession implements Workbook {
     if (actions.some(action => action.kind === 'pivot') && !Office.context.requirements.isSetSupported('ExcelApi', '1.8')) {
       throw new Error('Creating a PivotTable requires ExcelApi 1.8. Update Excel or open the workbook in Excel on the web.');
     }
+    const highlightRanges = formulaHighlightRanges(actions);
+    const canHighlight = highlightRanges.length > 0 && Office.context.requirements.isSetSupported('ExcelApi', '1.6');
+    if (!canHighlight && actions.some(action => action.kind === 'format' && action.format.highlightFormulas)) {
+      throw new Error('Formula highlighting requires ExcelApi 1.6. Update Excel or open the workbook in Excel on the web.');
+    }
     return Excel.run(async (context) => {
       const sheet = context.workbook.worksheets.getItem(snapshot.sheetId);
       let current: Selection;
@@ -300,7 +312,8 @@ export class ExcelWorkbook extends WorkbookSession implements Workbook {
         }
       }
       let reversible = await captureExcelUndo(context, sheet, blocks);
-      this.lastEdit = undefined;
+      const highlights = canHighlight ? await missingFormulaHighlights(context, sheet, highlightRanges) : [];
+      this.invalidateUndoFor(actions);
       let chartIndex = 0;
       for (const action of actions) {
         if (action.kind === 'pivot') {
@@ -339,6 +352,7 @@ export class ExcelWorkbook extends WorkbookSession implements Workbook {
         else if (action.kind === 'formulas') target.formulas = action.cells;
         else target.values = action.cells.map(row => row.map(excelLiteral));
       }
+      for (const address of highlights) highlightExcelFormulas(sheet.getRange(address));
       try { await context.sync(); }
       catch { throw new UnconfirmedWrite('Excel could not confirm all changes. Check the target cells, tables, charts and any new worksheets before making a new request; some changes may have applied.'); }
       try {

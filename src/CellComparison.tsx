@@ -26,7 +26,7 @@ export function CellComparison({ report, sheet, verified, expanded }: { report: 
       <caption className="sr-only">{sheet}: changes {start + 1} to {end} of {report.changed}</caption>
       <thead><tr><th scope="col">Cell</th><th scope="col">Before</th><th scope="col">{verified ? 'After' : 'Proposed'}</th></tr></thead>
       <tbody>{report.changes.slice(start, end).map(change => <tr key={change.address}>
-        <th scope="row">{change.address}</th><td>{content(change.before, change.beforeFormula)}</td><td>{content(change.after, change.afterFormula)}</td>
+        <th scope="row">{change.address}</th><td className={change.beforeFormula ? 'formula-cell' : undefined}>{content(change.before, change.beforeFormula)}</td><td className={change.afterFormula ? 'formula-cell' : undefined}>{content(change.after, change.afterFormula)}</td>
       </tr>)}</tbody>
     </table></div>}
     {report.changed > pageSize && <div className="change-pages">

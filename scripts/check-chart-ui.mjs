@@ -53,7 +53,10 @@ const officeStub = `
       get formulas() { return inputs; }, set formulas(next) { inputs = next.map(row => row.map(literal)); stored = next.map(row => row.map(v => typeof v === 'string' && v.startsWith('=') ? 10 : literal(v))); },
       get valueTypes() { return stored.map(row => row.map(v => v === '' ? 'Empty' : typeof v === 'number' ? 'Double' : 'String')); },
       hasSpill: false, savedAsArray: false, getTables() { return { load() {}, items: [] }; }, getMergedAreasOrNullObject() { return { isNullObject: true }; }, worksheet: sheet, load() {},
-      format: { fill: {}, font: {}, autofitColumns() {} } };
+      conditionalFormats: { items: [], load() {}, add(type) {
+        const rule = { type, custom: { rule: { load() {} }, format: { fill: { load() {} }, font: { load() {} } } } };
+        this.items.push(rule); return rule;
+      } }, format: { fill: {}, font: {}, autofitColumns() {} } };
   }
   window.Excel = { createWorkbook: async base64 => { if (!window.__fileClosed) throw new Error('Export left open'); window.__openedCopy = base64; }, HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, run: async (callback) => callback({ workbook: {
     getSelectedRange: () => range(window.__selectedAddress), worksheets: { getActiveWorksheet: () => sheet, getItem: () => sheet, add: newReport }
@@ -263,10 +266,15 @@ try {
     await submit('Calculate revenue');
     assert.equal(await evaluate('document.querySelector(".change-report").open'), true);
     assert.deepEqual(await evaluate('Array.from(document.querySelector(".comparison-table tbody tr").cells, c => c.textContent)'), ['F2','1890','=D2*E2']);
+    assert.equal(await evaluate('getComputedStyle(document.querySelector(".comparison-table .formula-cell")).backgroundColor'), 'rgb(25, 76, 64)');
     await click('.proposal .primary-button');
     await wait('document.querySelector(".proposal .secondary-button")?.textContent.includes("Undo cell edit")');
+    await wait('document.querySelectorAll(".spreadsheet .formula-cell").length === 8');
+    assert.deepEqual(await evaluate(`(() => { const button = document.querySelector('[aria-label="F2: 1890, formula"]'); const style = getComputedStyle(button); return [button.title, style.color, style.backgroundColor]; })()`), ['=D2*E2', 'rgb(255, 255, 255)', 'rgb(25, 76, 64)']);
     await click('.proposal .secondary-button');
     await wait('document.querySelector(".proposal .primary-button").textContent === "Undone"');
+    await wait('!document.querySelector(".spreadsheet .formula-cell")');
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector('[aria-label="F2: 1890"]')).backgroundColor`), 'rgb(232, 243, 236)', 'Undo reveals original custom fill');
     await click('[aria-label="New conversation"]');
     for (const type of (width === 1440 ? ['column', 'bar', 'line', 'pie'] : ['column'])) {
       await submit(`Create a ${type} chart of revenue`);
@@ -380,6 +388,7 @@ try {
   };
   await reopenExcel();
   await submit('Chart in an edited copy');
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".comparison-table tbody tr"), tr => tr.lastElementChild.classList.contains("formula-cell"))'), [false, true], 'Literal = text remains an ordinary value; the actual formula is highlighted');
   await click('.proposal .secondary-button');
   await wait('document.querySelector(".proposal .primary-button")?.textContent === "Copy opened" || document.querySelector(".error-banner")');
   assert.equal(await evaluate('document.querySelector(".error-banner")?.textContent ?? null'), null);
@@ -387,7 +396,11 @@ try {
   assert.equal(await evaluate('window.__officeRanges.I4'), undefined, 'No live write for an edited copy');
   const editedFile = Buffer.from(await evaluate('window.__openedCopy'), 'base64');
   const originalParts = unzipSync(sourceFile), editedParts = unzipSync(editedFile);
-  for (const part of ['xl/worksheets/sheet2.xml','xl/styles.xml','xl/charts/chart1.xml']) assert.deepEqual(editedParts[part], originalParts[part], `Preserved ${part}`);
+  for (const part of ['xl/worksheets/sheet2.xml','xl/charts/chart1.xml']) assert.deepEqual(editedParts[part], originalParts[part], `Preserved ${part}`);
+  const copiedStyles = strFromU8(editedParts['xl/styles.xml']);
+  assert.ok(copiedStyles.includes(strFromU8(originalParts['xl/styles.xml']).match(/<fonts .*?<\/cellStyles>/s)[0]), 'Original fonts, fills, formats and named styles preserved');
+  assert.match(copiedStyles, /<dxfs count="1"><dxf><font><color rgb="FFFFFFFF"\/><\/font><fill><patternFill><bgColor rgb="FF194C40"/);
+  assert.match(strFromU8(editedParts['xl/worksheets/sheet1.xml']), /<conditionalFormatting sqref="I5"><cfRule type="expression" dxfId="0" priority="1"><formula>_xlfn\.ISFORMULA\(I5\)<\/formula>/);
   const insertedChart = strFromU8(editedParts['xl/charts/chart2.xml']);
   assert.match(insertedChart, /'Sheet1'!\$G\$5:\$G\$7/);
   assert.match(insertedChart, /Revenue &amp; units/);
@@ -487,6 +500,11 @@ try {
   };
   serverConfigured = false;
   await reopenExcel();
+  const chatsBeforeHighlight = requests.length;
+  await click('.formula-command');
+  await wait('document.querySelector(".toast")?.textContent.includes("C4:G14")');
+  assert.equal(await evaluate('window.__officeRanges["C4:G14"].conditionalFormats.items[0].custom.rule.formulaR1C1'), '=ISFORMULA(RC)');
+  assert.equal(requests.length, chatsBeforeHighlight, 'Existing cells can be highlighted without Gemini or a key');
   await openSettings();
   assert.equal(await evaluate('document.querySelector("#model").value'), 'gemini-3.5-flash-lite');
   await edit('#api-key', testKey);

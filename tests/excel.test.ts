@@ -3,6 +3,7 @@ import { ExcelWorkbook, UnconfirmedWrite } from '../src/workbook';
 import { type ChartAction, type Matrix, type PivotAction, type Selection } from '../shared/contracts';
 import { generateAnswer } from '../server/gemini';
 import { handlePagesApi } from '../server/pages';
+import { conditionalFormatsFixture } from './fixtures/conditional-formats';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -26,7 +27,8 @@ function cellContents(initial: Matrix = []) {
 }
 
 function host(values: (string | number)[][] = [[5, 10]], address = 'A1:B1') {
-  const target = Object.assign(cellContents(), { numberFormat: [] as string[][], format: { fill: { color: '' }, font: { color: '', bold: false, italic: false, size: 11 }, wrapText: false, horizontalAlignment: '', autofitColumns: vi.fn() } });
+  const conditional = conditionalFormatsFixture();
+  const target = Object.assign(cellContents(), { conditionalFormats: conditional.collection('B1'), numberFormat: [] as string[][], format: { fill: { color: '' }, font: { color: '', bold: false, italic: false, size: 11 }, wrapText: false, horizontalAlignment: '', autofitColumns: vi.fn() } });
   const firstSeries = { name: '', setValues: vi.fn(), setXAxisValues: vi.fn() };
   const nextSeries = { name: '', setValues: vi.fn(), setXAxisValues: vi.fn() };
   const chart = { title: { text: '', visible: false }, legend: { visible: false }, width: 0, height: 0, setPosition: vi.fn(), series: { getItemAt: vi.fn(() => firstSeries), add: vi.fn(() => nextSeries) } };
@@ -39,7 +41,7 @@ function host(values: (string | number)[][] = [[5, 10]], address = 'A1:B1') {
     if (!chartRanges.has(range)) chartRanges.set(range, { address: range });
     return chartRanges.get(range);
   }) };
-  const original = Object.assign(cellContents(values), { format: target.format, address: `'Renamed sales'!${address}`, cellCount: values.length * values[0].length, isNullObject: false, worksheet: sheet });
+  const original = Object.assign(cellContents(values), { conditionalFormats: conditional.collection(address), format: target.format, address: `'Renamed sales'!${address}`, cellCount: values.length * values[0].length, isNullObject: false, worksheet: sheet });
   const getItem = vi.fn(() => sheet);
   const sync = vi.fn().mockResolvedValue(undefined);
   const getSelectedRange = vi.fn(() => original);
@@ -52,7 +54,7 @@ function host(values: (string | number)[][] = [[5, 10]], address = 'A1:B1') {
   vi.stubGlobal('Excel', { run, HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, ChartType: { columnClustered: 'ColumnClustered', barClustered: 'BarClustered', line: 'Line', pie: 'Pie' }, ChartSeriesBy: { columns: 'Columns' } });
   const supported = vi.fn(() => true);
   vi.stubGlobal('Office', { context: { requirements: { isSetSupported: supported } } });
-  return { target, original, getItem, getSelectedRange, getActiveWorksheet, sheet, sync, run, chart, chartAdd, firstSeries, nextSeries, supported, addSheet, report, pivot, dataField };
+  return { conditional, target, original, getItem, getSelectedRange, getActiveWorksheet, sheet, sync, run, chart, chartAdd, firstSeries, nextSeries, supported, addSheet, report, pivot, dataField };
 }
 const snapshot: Selection = { sheetId: 'sheet-id', sheetName: 'Sales', address: 'A1:B1', values: [[5, 10]], formulas: [[5, 10]] };
 
@@ -140,7 +142,7 @@ describe('Office.js writes', () => {
       [{ text: '=B3+1' }, { date: '2024-03-01' }, { formula: '=B3+1' }]];
     const fetcher = vi.fn<typeof fetch>(async () => Response.json({ output_text: JSON.stringify({ message: 'Two observations', actions: [{ kind: 'table', startCell: 'A1', cells }] }) }));
     const answer = await generateAnswer({ prompt: 'Log these observations', selection, history: [] }, 'test', 'gemini-test', undefined, fetcher);
-    const ranges = new Map(['A1:C1', 'A2:A3', 'B2:B3', 'C2:C3'].map(address => [address, Object.assign(cellContents(), { numberFormat: [] as string[][], format: mock.target.format })]));
+    const ranges = new Map(['A1:C1', 'A2:A3', 'B2:B3', 'C2:C3'].map(address => [address, Object.assign(cellContents(), { conditionalFormats: mock.conditional.collection(address), numberFormat: [] as string[][], format: mock.target.format })]));
     const getRange = mock.sheet.getRange.getMockImplementation()!;
     mock.sheet.getRange.mockImplementation(address => ranges.get(address) ?? getRange(address));
     expect((await book.apply(answer.actions, selection)).checked).toBe(9);
@@ -148,6 +150,7 @@ describe('Office.js writes', () => {
     expect(ranges.get('B2:B3')!.formulas).toEqual([['=DATE(2024,2,29)'], ['=DATE(2024,3,1)']]);
     expect(ranges.get('B2:B3')!.numberFormat).toEqual([['yyyy-mm-dd'], ['yyyy-mm-dd']]);
     expect(ranges.get('C2:C3')!.formulas).toEqual([['=B2+1'], ['=B3+1']]);
+    expect(mock.conditional.rules.map(rule => rule.address)).toEqual(['B2:B3', 'C2:C3']);
     expect(mock.sheet.tables.add).toHaveBeenCalledExactlyOnceWith(mock.original, true);
   });
   it('verifies the exact types in a new table even when Excel would normally convert its text', async () => {
@@ -168,6 +171,30 @@ describe('Office.js writes', () => {
     await new ExcelWorkbook().apply([{ label: 'Formula', kind: 'formulas', range: 'B1', cells: [['=A1*2']] }], snapshot);
     expect(mock.target.formulas).toEqual([['=A1*2']]);
     expect(mock.target.values).toEqual([]);
+    expect(mock.conditional.rules).toMatchObject([{ address: 'B1', type: 'Custom', stopIfTrue: false, custom: { rule: { formulaR1C1: '=ISFORMULA(RC)' }, format: { fill: { color: '#194C40' }, font: { color: '#FFFFFF' } } } }]);
+  });
+  it('reuses a covering live highlight across pane sessions without changing values or unrelated formatting rules', async () => {
+    const mock = host();
+    const existing = mock.conditional.collection('A1').add('Custom');
+    existing.custom.rule.formulaR1C1 = '=RC>100';
+    existing.custom.format.fill.color = '#FFCC00';
+    const action = { kind: 'format' as const, label: 'Highlight formulas', range: 'A1:B1', format: { highlightFormulas: true as const } };
+    await new ExcelWorkbook().apply([{ ...action, range: 'B1' }], snapshot);
+    await new ExcelWorkbook().apply([action], snapshot); // partial overlap alone is insufficient
+    await new ExcelWorkbook().apply([action], snapshot);
+    await new ExcelWorkbook().apply([{ ...action, range: 'B1' }], snapshot);
+    expect(mock.conditional.rules.map(rule => rule.address)).toEqual(['A1', 'B1', 'A1:B1']);
+    expect(existing.custom.format.fill.color).toBe('#FFCC00');
+    expect(mock.original.format.fill.color).toBe('');
+    expect(mock.original.values).toEqual(snapshot.values);
+  });
+  it('preserves formula writes on older Excel but explains when explicit highlighting is unavailable', async () => {
+    const mock = host(); mock.supported.mockReturnValue(false);
+    const book = new ExcelWorkbook();
+    await book.apply([{ kind: 'formulas', label: 'Formula', range: 'B1', cells: [['=A1*2']] }], snapshot);
+    expect(mock.target.formulas).toEqual([['=A1*2']]);
+    expect(mock.conditional.rules).toEqual([]);
+    await expect(book.apply([{ kind: 'format', label: 'Highlight', range: 'A1:B1', format: { highlightFormulas: true } }], snapshot)).rejects.toThrow('ExcelApi 1.6');
   });
   it('marks an accepted write unconfirmed if read-back differs or a nearby input changed', async () => {
     const action = { kind: 'values' as const, range: 'A1', cells: [[20]], label: 'Update' };

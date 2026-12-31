@@ -9,6 +9,7 @@ import { demoAnswer } from './demo';
 import { useTheme, type ThemePreference } from './theme';
 import { loadConnection, storeConnection, type Connection } from './connection';
 import { workbookExamples } from './examples';
+import { FORMULA_FILL, FORMULA_TEXT } from './formula-highlight';
 import './styles.css';
 
 type Message = { id: string; role: 'user' | 'assistant'; text: string; answer?: Answer; snapshot?: Selection | null; sample?: boolean; applied?: boolean; editedCopy?: boolean; undone?: boolean; preview?: ChangeReport; report?: ChangeReport; unconfirmed?: boolean; reviewNote?: string };
@@ -35,7 +36,7 @@ export function App() {
   });
   const [contextMode, setContextMode] = useState<ContextMode>('sheet');
   const [busy, setBusy] = useState(false);
-  const [writeOperation, setWriteOperation] = useState<'apply' | 'undo' | null>(null);
+  const [writeOperation, setWriteOperation] = useState<'apply' | 'undo' | 'highlight' | null>(null);
   const applying = writeOperation !== null;
   const [autoApply, setAutoApply] = useState(false);
   const [error, setError] = useState('');
@@ -190,6 +191,18 @@ export function App() {
     } finally { writeBusy.current = false; setWriteOperation(null); }
   }
 
+  async function highlightExisting() {
+    if (!workbook || !selection || contextMode === 'none' || requestBusy.current || writeBusy.current) return;
+    writeBusy.current = true;
+    setWriteOperation('highlight'); setError('');
+    try {
+      const target = await (contextMode === 'sheet' ? workbook.readSheet() : workbook.readSelection());
+      await workbook.apply([{ kind: 'format', label: 'Highlight formulas', range: target.address, format: { highlightFormulas: true } }], target);
+      setNotice(`Formula highlighting is on in ${target.sheetName}!${target.address}.`);
+    } catch (e) { setError(errorText(e)); }
+    finally { writeBusy.current = false; setWriteOperation(null); }
+  }
+
   const newChat = () => { if (busy || applying) return; workbook?.forgetUndo(); setMessages([]); setError(''); setPrompt(''); input.current?.focus(); };
   const copy = async (text: string) => { try { await navigator.clipboard.writeText(text); setNotice('Copied to clipboard.'); } catch { setError('Clipboard access is unavailable. Select and copy the text instead.'); } };
 
@@ -209,7 +222,7 @@ export function App() {
   if (bootError) return <main className="boot-state"><Asterisk size={40} /><h1>Let’s connect to Excel.</h1><p>{bootError}</p><a className="primary-button" href="/demo">Open browser demo <ArrowRight size={16} /></a></main>;
   if (!workbook) return <main className="boot-state"><LoaderCircle className="spin" size={28} /><p>Opening your workspace…</p></main>;
 
-  return <div className={`app ${workbook.mode === 'excel' ? 'excel-host' : 'browser-host'}`}>
+  return <div className={`app ${workbook.mode === 'excel' ? 'excel-host' : 'browser-host'}`} style={{ '--formula-fill': FORMULA_FILL, '--formula-text': FORMULA_TEXT } as React.CSSProperties}>
     <main className="workspace wrap">
       {workbook instanceof DemoWorkbook && <WorkbookPreview workbook={workbook} revision={revision} onError={setError} onReset={() => { if (!busy && !applying) { workbook.reset(); newChat(); } }} />}
       <aside className="assistant" aria-label="Gemini assistant">
@@ -249,7 +262,7 @@ export function App() {
               {busy && !applying ? <button type="button" className="send-button" aria-label="Stop request" onClick={() => controller.current?.abort()}><Square size={14} fill="currentColor" /></button> : <button className="send-button" aria-label="Send message" title="Send message (Enter)" type="submit" disabled={!prompt.trim() || !configReady || applying}><ArrowUp size={18} /></button>}
             </div>
           </form>
-          {contextMode !== 'none' && <label className="edit-mode"><input type="checkbox" checked={autoApply} disabled={busy || applying} onChange={e => setAutoApply(e.target.checked)} />Auto-apply edits <span>{autoApply ? 'On · can replace cell contents' : 'Off · review before writing'}</span></label>}
+          {contextMode !== 'none' && <div className="edit-options"><label className="edit-mode"><input type="checkbox" checked={autoApply} disabled={busy || applying} onChange={e => setAutoApply(e.target.checked)} />Auto-apply edits<small>{autoApply ? 'Can replace cell contents' : 'Review before writing'}</small></label><button type="button" className="text-button formula-command" disabled={!selection || busy || applying} title={selection ? `Highlight formulas in ${selection.sheetName}!${selection.address}` : undefined} onClick={() => { void highlightExisting(); }}><span aria-hidden="true">ƒx</span>{writeOperation === 'highlight' ? 'Highlighting…' : 'Highlight formulas'}</button></div>}
           <p className="composer-footnote">{sample ? <>Local demo · <button disabled={!configReady} onClick={() => setSettings(true)}>Connect Gemini</button></> : contextMode === 'sheet' ? 'Shares used cells and chat with Gemini.' : contextMode === 'selection' ? 'Shares selected cells and chat with Gemini.' : 'Shares chat only. No cells are sent.'}</p>
         </div>
       </aside>
@@ -321,8 +334,8 @@ function cellStyle(format?: CellFormat): React.CSSProperties | undefined {
 }
 
 function FormatPreview({ format }: { format: CellFormat }) {
-  const labels: Record<keyof CellFormat, string> = { fillColor: 'Fill', fontColor: 'Text', bold: 'Bold', italic: 'Italic', fontSize: 'Font size', numberFormat: 'Number format', horizontalAlignment: 'Alignment', wrapText: 'Wrap text', autofitColumns: 'Autofit columns' };
-  return <div className="format-preview"><div className="format-swatch" style={cellStyle(format)} aria-label="Text style sample">Aa 123</div><dl>{Object.entries(format).map(([key, value]) => <div key={key}><dt>{labels[key as keyof CellFormat]}</dt><dd>{typeof value === 'boolean' ? value ? 'On' : 'Off' : String(value)}</dd></div>)}</dl></div>;
+  const labels: Record<keyof CellFormat, string> = { fillColor: 'Fill', fontColor: 'Text', highlightFormulas: 'Highlight formulas', bold: 'Bold', italic: 'Italic', fontSize: 'Font size', numberFormat: 'Number format', horizontalAlignment: 'Alignment', wrapText: 'Wrap text', autofitColumns: 'Autofit columns' };
+  return <div className="format-preview"><div className="format-swatch" style={cellStyle(format.highlightFormulas ? { ...format, fillColor: FORMULA_FILL, fontColor: FORMULA_TEXT } : format)} aria-label="Text style sample">{format.highlightFormulas ? 'ƒx 123' : 'Aa 123'}</div><dl>{Object.entries(format).map(([key, value]) => <div key={key}><dt>{labels[key as keyof CellFormat]}</dt><dd>{typeof value === 'boolean' ? value ? 'On' : 'Off' : String(value)}</dd></div>)}</dl></div>;
 }
 
 function WorkbookPreview({ workbook, revision, onError, onReset }: { workbook: DemoWorkbook; revision: number; onError: (message: string) => void; onReset: () => void }) {
@@ -350,10 +363,12 @@ function WorkbookPreview({ workbook, revision, onError, onReset }: { workbook: D
       <div className="sheet-toolbar"><form onSubmit={(e) => { e.preventDefault(); try { workbook.select(rangeText); onError(''); } catch (error) { onError(errorText(error)); } }}><label className="sr-only" htmlFor="range">Selected range</label><input id="range" value={rangeText} onChange={(e) => setRangeText(e.target.value)} aria-label="Selected range" /><ChevronDown size={12} /></form><span className="fx">ƒx</span><span className="formula-display">{r.rows * r.cols === 1 ? String(workbook.formulas[r.startRow]?.[r.startCol] ?? '') : 'Select a cell to view its value or formula'}</span></div>
       <div className="sheet-scroll"><table className="spreadsheet" style={{ minWidth: Math.max(580, 36 + visibleColumns * 90) }} aria-label="Sample sales data. Click a cell, then Shift-click to select a range."><thead><tr><th className="corner" aria-label="Row numbers" />{Array.from({ length: visibleColumns }, (_, col) => <th key={col} className={col >= r.startCol && col <= r.endCol ? 'col-selected' : ''}>{columnName(col)}</th>)}</tr></thead><tbody>{Array.from({ length: visibleRows }, (_, row) => <tr key={row}><th className={row >= r.startRow && row <= r.endRow ? 'row-selected' : ''}>{row + 1}</th>{Array.from({ length: visibleColumns }, (_, col) => {
         const value = workbook.data[row]?.[col] ?? '';
-        const format = workbook.formats.get(`${row}:${col}`);
+        const formula = workbook.hasFormula(row, col);
+        const base = workbook.formats.get(`${row}:${col}`);
+        const format = formula ? { ...base, fillColor: FORMULA_FILL, fontColor: FORMULA_TEXT } : base;
         const selected = row >= r.startRow && row <= r.endRow && col >= r.startCol && col <= r.endCol;
         const edges = selected ? `${row === r.startRow ? ' top-edge' : ''}${row === r.endRow ? ' bottom-edge' : ''}${col === r.startCol ? ' left-edge' : ''}${col === r.endCol ? ' right-edge' : ''}` : '';
-        return <td key={col} className={`${row === 0 ? 'data-header ' : ''}${selected ? 'selected ' : ''}${typeof value === 'number' ? 'numeric ' : ''}${edges}`}><button style={cellStyle(format)} aria-label={`${columnName(col)}${row + 1}: ${value === '' ? 'empty' : value}`} onClick={(e) => select(row, col, e.shiftKey)} onKeyDown={(e) => { const delta: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }; const move = delta[e.key]; if (!move) return; e.preventDefault(); const nextRow = Math.max(0, Math.min(visibleRows - 1, row + move[0])); const nextCol = Math.max(0, Math.min(visibleColumns - 1, col + move[1])); select(nextRow, nextCol, e.shiftKey); const table = e.currentTarget.closest('table'); (table?.rows[nextRow + 1]?.cells[nextCol + 1]?.firstElementChild as HTMLButtonElement | null)?.focus(); }}>{typeof value === 'number' ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(value)}</button></td>;
+        return <td key={col} className={`${row === 0 ? 'data-header ' : ''}${selected ? 'selected ' : ''}${typeof value === 'number' ? 'numeric ' : ''}${formula ? 'formula-cell ' : ''}${edges}`}><button style={cellStyle(format)} title={formula ? String(workbook.formulas[row][col]) : undefined} aria-label={`${columnName(col)}${row + 1}: ${value === '' ? 'empty' : value}${formula ? ', formula' : ''}`} onClick={(e) => select(row, col, e.shiftKey)} onKeyDown={(e) => { const delta: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }; const move = delta[e.key]; if (!move) return; e.preventDefault(); const nextRow = Math.max(0, Math.min(visibleRows - 1, row + move[0])); const nextCol = Math.max(0, Math.min(visibleColumns - 1, col + move[1])); select(nextRow, nextCol, e.shiftKey); const table = e.currentTarget.closest('table'); (table?.rows[nextRow + 1]?.cells[nextCol + 1]?.firstElementChild as HTMLButtonElement | null)?.focus(); }}>{formula && <span className="fx-mark" aria-hidden="true">ƒx</span>}{typeof value === 'number' ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(value)}</button></td>;
       })}</tr>)}</tbody></table></div><div className="sheet-bottom"><span className="sheet-tab"><Table2 size={14} />Sales</span><span>{r.rows * r.cols} cells selected</span></div>
     </div>{workbook.tables.length > 0 && <p className="chart-source">Tables in Sales: {workbook.tables.join(' · ')}</p>}<div className="workbook-caption"><button className="text-button" onClick={() => workbook.select('A1:F9')}>Select sample data</button><a className="text-button" href="/#install" target="_blank" rel="noreferrer">Install in Excel <ExternalLink size={13} /></a></div>
     {!!workbook.charts.length && <section className="workbook-charts" aria-label="Created charts"><h3>Workbook charts <span>{workbook.charts.length}</span></h3>{workbook.charts.map((chart) => <div className="workbook-chart" key={chart.id}><Suspense fallback={<p className="chart-loading" role="status">Loading chart…</p>}><ChartPreview action={chart.action} snapshot={chart.snapshot} /></Suspense></div>)}<p className="chart-source">Sample charts capture the data when created. Charts created in Excel stay linked to their source cells.</p></section>}

@@ -20,6 +20,9 @@ export function demoAnswer(prompt: string, selection: Selection | null): Answer 
     const totals = stats.groups!.map((group) => `${group.label === '' ? '(blank)' : group.label}: ${group.sum.toLocaleString('en-US')}`).join('\n');
     return { message: `Revenue by region\n${totals}\n\nSource: ${selection.sheetName}!${stats.range}, grouped by ${stats.groupBy}.`, actions: [] };
   }
+  if (/formulas?/i.test(prompt) && /highlight|colou?r|dark|distinguish/i.test(prompt)) {
+    return { message: 'Formula results have a dark green fill and white text. Fixed values keep their own colors.', actions: [{ kind: 'format', label: 'Highlight formula cells', range: selection.address, format: { highlightFormulas: true } }] };
+  }
   if (/colou?r|format|style|bold/i.test(prompt)) {
     const header = `${columnName(range.startCol)}${range.startRow + 1}:${columnName(range.endCol)}${range.startRow + 1}`;
     return { message: 'Here is a soft green fill with a dark, contrasting header. Review the styles below, then apply them. All cell values and formulas are preserved.', actions: [

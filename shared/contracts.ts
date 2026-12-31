@@ -102,6 +102,7 @@ const colorSchema = z.string().regex(/^#[0-9a-f]{6}$/i);
 export const cellFormatSchema = z.object({
   fillColor: colorSchema.optional(),
   fontColor: colorSchema.optional(),
+  highlightFormulas: z.literal(true).optional(),
   bold: z.boolean().optional(),
   italic: z.boolean().optional(),
   fontSize: z.number().min(8).max(72).optional(),

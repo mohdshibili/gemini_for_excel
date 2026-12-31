@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { type Cell, type Matrix, type Selection } from '../shared/contracts';
 import { DemoWorkbook, ExcelWorkbook, UnconfirmedWrite } from '../src/workbook';
+import { conditionalFormatsFixture } from './fixtures/conditional-formats';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -15,6 +16,7 @@ function excelFixture() {
     inputs = matrix.map(row => row.map(v => typeof v === 'string' && v.startsWith("'") ? v.slice(1) : v));
   };
   const range = {
+    conditionalFormats: conditionalFormatsFixture().collection('A1:E1'),
     address: 'Sales!A1:E1', load() {}, hasSpill: false, savedAsArray: false,
     getTables: () => ({ load() {}, items: [] }), getMergedAreasOrNullObject: () => ({ isNullObject: true }),
     getCell: (r: number, c: number) => ({ r, c }),

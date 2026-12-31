@@ -114,6 +114,8 @@ svg { flex-shrink: 0; }
 .spreadsheet td button { width: 100%; height: 30px; text-align: left; padding: 0 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; border-radius: 0; }
 .spreadsheet td button:focus-visible { outline-offset: -3px; }
 .spreadsheet td.numeric button { text-align: right; font-variant-numeric: tabular-nums; }
+.fx-mark { float: left; margin-right: 5px; font: italic 11px Georgia, serif; }
+.spreadsheet .formula-cell button:focus-visible { outline-color: var(--formula-text); }
 .spreadsheet .selected { background: var(--selection); }
 .spreadsheet .data-header { background: var(--selection-header); color: var(--ink); }
 .spreadsheet .data-header button { font-weight: 500; }
@@ -168,10 +170,13 @@ svg { flex-shrink: 0; }
 .send-button:disabled { background: var(--surface-hover); color: var(--subtle); opacity: 1; }
 .composer-footnote { font-size: 11px; line-height: 1.5; color: var(--subtle); text-align: center; margin: 7px 0 0; }
 .composer-footnote button { color: var(--green); font-size: inherit; padding: 0; text-decoration: underline; text-underline-offset: 2px; }
-.edit-mode { display: flex; align-items: center; gap: 6px; min-height: 44px; font-size: 12px; cursor: pointer; }
+.edit-mode { display: grid; grid-template-columns: auto 1fr; align-content: center; align-items: center; column-gap: 6px; min-height: 44px; font-size: 12px; cursor: pointer; }
+.edit-mode small { grid-column: 2; color: var(--subtle); font-size: 10px; }
 .edit-mode input { accent-color: var(--green); }
-.edit-mode span { margin-left: auto; font-size: 11px; color: var(--muted); text-align: right; }
-.edit-mode + .composer-footnote { margin-top: 0; }
+.edit-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 6px; }
+.edit-options + .composer-footnote { margin-top: 0; }
+.formula-command { color: var(--muted); gap: 5px; }
+.formula-command span { background: var(--formula-fill); color: var(--formula-text); border-radius: 3px; padding: 2px 4px; font: italic 11px Georgia, serif; }
 
 /* Replies and changes use the same readable hierarchy in either theme. */
 .messages { padding: 0 20px; }
@@ -200,11 +205,11 @@ svg { flex-shrink: 0; }
 .proposal-table td, .proposal-table th { white-space: nowrap; padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; line-height: 1.4; }
 .proposal-table td { color: var(--ink); }
 .proposal-table td.numeric { text-align: right; font-variant-numeric: tabular-nums; }
-.proposal-table td.formula-cell { font-family: 'Cascadia Code', Consolas, monospace; color: var(--green); }
+.proposal-table td.formula-cell { font-family: 'Cascadia Code', Consolas, monospace; background: var(--formula-fill); color: var(--formula-text); }
 .proposal-table th { font-size: 10px; font-weight: 400; color: var(--muted); background: var(--surface-raised); }
 .proposal-table thead th { position: sticky; top: 0; z-index: 1; font-weight: 500; }
 .proposal-table tbody th { width: 26px; text-align: right; border-right: 1px solid var(--line); }
-.proposal-table tbody tr:hover td { background: var(--surface-raised); }
+.proposal-table tbody tr:hover td:not(.formula-cell) { background: var(--surface-raised); }
 .proposal-actions { padding: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .report-note { padding: 8px 12px; margin: 0; color: var(--muted); font-size: 12px; }
 .change-report > summary { color: var(--green); min-height: 44px; }
@@ -213,7 +218,7 @@ svg { flex-shrink: 0; }
 .comparison-table { table-layout: fixed; }
 .comparison-table th:first-child { width: 21%; white-space: normal; overflow-wrap: anywhere; }
 .comparison-table td { white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; }
-.comparison-table td:nth-child(2) { color: var(--muted); }
+.comparison-table td:nth-child(2):not(.formula-cell) { color: var(--muted); }
 .comparison-table code { font-size: 11px; }
 .blank-cell { color: var(--muted); }
 .change-pages { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }

@@ -13,6 +13,22 @@ it('calculates the sample revenue and does not replace formulas during a later c
   expect(book.formulas[8][5]).toBe('=D9*E9');
 });
 
+it('keeps a formula-looking literal unmarked, even when a neighboring formula has the same spelling and display', async () => {
+  const book = new DemoWorkbook();
+  await book.apply([{ kind: 'values', label: 'Text', range: 'A2', cells: [['=1+1']] },
+    { kind: 'formulas', label: 'Formula', range: 'B2', cells: [['=1+1']] }], await book.readSelection());
+  expect(book.data[1][0]).toBe(book.data[1][1]);
+  expect(book.hasFormula(1, 0)).toBe(false);
+  expect(book.hasFormula(1, 1)).toBe(true);
+  const edit = await book.apply([{ kind: 'values', label: 'Freeze result', range: 'B2', cells: [[2]] }], await book.readSelection());
+  expect(book.hasFormula(1, 1)).toBe(false);
+  await book.apply([{ kind: 'format', label: 'Highlight formulas', range: 'A1:F9', format: { highlightFormulas: true } }], await book.readSelection());
+  await book.undo(edit);
+  expect(book.hasFormula(1, 1)).toBe(true);
+  book.reset();
+  expect(book.hasFormula(1, 1)).toBe(false);
+});
+
 it('only cleans changed text cells, leaving numeric cells untouched', async () => {
   const book = new DemoWorkbook();
   book.data[1][0] = ' January ';

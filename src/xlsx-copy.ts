@@ -2,6 +2,8 @@ import { columnName, contains, intersects, parseRange, sourceSnapshot, validateA
 import { checkOtherCells, isCellWrite, type CellWrite } from './change-report';
 import { needsFormulaReview } from './auto-apply';
 import { appendChart } from './xlsx-chart';
+import { formulaHighlightRanges } from './formula-highlight';
+import { highlightCopyFormulas } from './xlsx-formula-highlight';
 import { add, children, MAX_FILE_BYTES, relationships, relPath, spreadsheet, XlsxPackage } from './xlsx-package';
 
 const bookPath = 'xl/workbook.xml';
@@ -114,6 +116,7 @@ export function editXlsx(bytes: Uint8Array, actions: Action[], snapshot: Selecti
     }
     if (specialRanges.some(address => targets.some(target => intersects(target, parseRange(address))))) throw new Error(unsupported);
     for (const action of writes) writeCells(index, action);
+    highlightCopyFormulas(pkg, bookPath, sheet, formulaHighlightRanges(writes));
     const dimension = children(sheet, 'dimension')[0];
     if (dimension) {
       const ranges = [...targets, parseRange(dimension.getAttribute('ref')!)];
