@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { generateAnswer } from '../server/gemini';
 import { validateGeneratedPlan } from '../server/generated-plan';
+import { tableOutputFor } from '../server/table-output';
 import { runWorksheetProgram } from '../server/worksheet-program';
 import { chartData, parseRange, sourceSnapshot, validateAnswer, type Selection } from '../shared/contracts';
 import { calendarDate, dateSerial } from '../shared/excel-dates';
@@ -10,12 +11,50 @@ import { DemoWorkbook } from '../src/workbook';
 const blank = Array.from({ length: 12 }, () => Array<string>(7).fill(''));
 const snapshot: Selection = { sheetId: '1', sheetName: 'Sheet1', dateSystem: '1900', address: 'BI12:BO23', values: blank, formulas: blank };
 const signal = new AbortController().signal;
-const program = (script: string, source = snapshot) => runWorksheetProgram({ message: 'Worksheet plan', script }, source, signal);
+const program = (script: string, source = snapshot) => runWorksheetProgram({ message: 'Worksheet plan', script }, source, signal, 'excel-table');
 const sample = `const data = [['Order','Customer','Region','Item','Units','Price','Total']];
 for (let i=1;i<rows;i++) data.push([i,'Customer '+i,'North','Lamp',i,5,i*5]);
 const dest = write(data); table(dest); format(range(0,0,1,cols),{bold:true});
 chart('bar','Totals',dest,range(1,0,rows-1,1),[{name:'Total',range:range(1,6,rows-1,1)}]);`;
 const reply = (step: unknown) => Response.json({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify(step) }] }] });
+
+describe('Ordinary cells or an Excel Table', () => {
+  it.each([
+    'Create a table of sales', 'Make a formatted table of sales', 'Generate sample data',
+    'Create a summary table from the existing Excel Table', 'Give me a table, but don’t convert it into an Excel Table',
+    'Use plain rows instead of an Excel Table', 'Format this as a table, just plain rows and columns',
+    'Explain how to create an Excel Table', 'Create a PivotTable',
+  ])('does not authorize a new Excel Table for %j', prompt => {
+    expect(tableOutputFor(prompt)).toBe('cells');
+  });
+
+  it.each([
+    'Create an Excel Table', 'Give me a structured table', 'Use an Excel Table for the sales data',
+    'Convert this plain range into a table', 'Format as Table', 'Use Ctrl+T on this selection',
+  ])('allows a native table for %j', prompt => {
+    expect(tableOutputFor(prompt)).toBe('excel-table');
+  });
+
+  it('does not inherit table creation from previous messages or require unique headers in a plain range', async () => {
+    const cells = [['Reading', 'Reading'], [1, 2]];
+    const fetcher = async () => reply({ message: 'A native table with filters.', actions: [{ kind: 'table', startCell: 'BJ14', cells }] });
+    const answer = await generateAnswer({ prompt: 'Now write two readings side by side', selection: snapshot, history: [{ role: 'user', text: 'Create an Excel Table' }] }, 'test', 'gemini-test', signal, fetcher);
+    expect(answer.actions).toEqual([{ kind: 'values', range: 'BJ14:BK15', label: 'Write values', cells }]);
+    expect(answer.message).not.toMatch(/filters|native table/i);
+  });
+
+  it('replans an object-only response or a dependent structured formula before offering any edits', async () => {
+    const cells = [['Item', 'Qty'], ['Pen', 3]];
+    const table = { kind: 'table', range: 'BJ14:BK15' };
+    for (const actions of [[table], [{ kind: 'values', startCell: 'BJ14', cells }, table, { kind: 'formulas', range: 'BL15', cells: [['=SUM(Table1[Qty])']] }]]) {
+      const revised = { kind: 'values', label: 'Sample rows', startCell: 'BJ14', cells };
+      const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(reply({ message: 'Table', actions })).mockResolvedValueOnce(reply({ message: 'Sample rows', actions: [revised] }));
+      const answer = await generateAnswer({ prompt: 'Give me sample data', selection: snapshot, history: [] }, 'test', 'gemini-test', signal, fetcher);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(answer.actions).toEqual([{ kind: 'values', label: 'Sample rows', range: 'BJ14:BK15', cells }]);
+    }
+  });
+});
 
 describe('Worksheet programs', () => {
   const emptySheet: Selection = { ...snapshot, scope: 'sheet', address: 'A1', values: [['']], formulas: [['']] };
@@ -74,7 +113,8 @@ describe('Worksheet programs', () => {
     expect(actions[1]).toMatchObject({ kind: 'values', range: 'A2:A21', cells: inputs.map((_, i) => [44928 + i]) });
     expect(actions[2]).toMatchObject({ kind: 'format', range: 'A2:A21', format: { numberFormat: 'yyyy-mm-dd', autofitColumns: true } });
     expect(actions[4]).toMatchObject({ kind: 'formulas', range: 'I2:I21', cells: inputs.map((_, i) => [`=G${i + 2}*H${i + 2}`]) });
-    expect(actions[5]).toMatchObject({ kind: 'table', range: 'A1:I21' });
+    expect(actions[5]).toMatchObject({ kind: 'format', range: 'I2:I21', format: { numberFormat: '$#,##0.00' } });
+    expect(actions.some(action => action.kind === 'table')).toBe(false);
   });
 
   it('preserves existing table data and explicitly requested text at an offset address', async () => {
@@ -103,7 +143,7 @@ describe('Worksheet programs', () => {
       const cells = [headers, [{ date: '2026-01-31' }, { formula: '=1+2' }]];
       const step = { message: 'Records', actions: [{ kind: 'table', startCell: 'BI12', cells }] };
       const table = await generateAnswer({ selection: snapshot, history: [], prompt: 'Create a table' }, 'test', 'gemini-test', signal, async () => reply(step));
-      expect(table.actions.map(action => action.kind)).toEqual(['values','values','format','formulas','table']);
+      expect(table.actions.map(action => action.kind)).toEqual(['values','values','format','formulas']);
     }
   });
 
@@ -139,7 +179,7 @@ describe('Worksheet programs', () => {
       const types = Array.from({ length: 4 }, (_, i) => Math.floor(layout / 3 ** i) % 3);
       const entries = types.map(type => choices[type]);
       const cells = [entries.slice(0, 2), entries.slice(2)];
-      const plan = validateGeneratedPlan({ message: 'Grid', actions: [{ kind: 'values', startCell: 'BK16', cells }] }, snapshot);
+      const plan = validateGeneratedPlan({ message: 'Grid', actions: [{ kind: 'values', startCell: 'BK16', cells }] }, snapshot, 'cells');
       const seen = new Set<number>(), dates = new Set<number>();
       for (const action of plan.actions) {
         const bounds = parseRange(action.range);
@@ -159,7 +199,7 @@ describe('Worksheet programs', () => {
   });
 
   it('expands an anchored data table into a validated write and native table, keeping the supplied caption', async () => {
-    const request = { selection: snapshot, prompt: 'Make a small inventory table', history: [] };
+    const request = { selection: snapshot, prompt: 'Create an Excel Table for inventory', history: [] };
     const cells = [['Item', 'Quantity'], ['Pens', 4]];
     const action = { kind: 'table', startCell: 'BJ14', label: 'Inventory', cells };
     const run = (actions: unknown[], selection: Selection | null = snapshot) => generateAnswer({ ...request, selection }, 'test', 'gemini-test', signal,
@@ -264,7 +304,7 @@ describe('Worksheet programs', () => {
     const request = { selection: snapshot, prompt: 'create a sample data table', history: [] };
     const bad = { message: 'Bad offset', script: 'write([[1]],0,7)' };
     const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(reply(bad)).mockResolvedValueOnce(reply({ message: 'Sample orders', script: sample }));
-    expect((await generateAnswer(request,'test','gemini-test',signal,fetcher)).actions).toHaveLength(4);
+    expect((await generateAnswer(request,'test','gemini-test',signal,fetcher)).actions.map(action => action.kind)).toEqual(['values', 'format', 'chart']);
     const second = JSON.parse(JSON.parse(String(fetcher.mock.calls[1][1]?.body)).input);
     expect(second.validation_feedback.reason).toMatch(/outside the attached range/);
     expect(second.workbook_context.address).toBe('BI12:BO23');

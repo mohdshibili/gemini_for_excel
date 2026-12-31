@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { dateSerial, type DateSystem } from '../shared/excel-dates';
 import { MAX_ACTIONS, MAX_CELLS, cellSchema, columnName, formatActionSchema, matrixRange, parseRange, rangeSchema, validateAnswer, type Action, type Cell, type Matrix, type Selection } from '../shared/contracts';
+import type { TableOutput } from './table-output';
 
 const previewLabels = {
   values: 'Write values', formulas: 'Write formulas', format: 'Format cells',
@@ -106,7 +107,7 @@ function expandAction(action: unknown, formats: NumberFormat[], dateSystem?: Dat
   return compileGrid(range, cells, label, formats, dateSystem);
 }
 
-export function validateGeneratedPlan(input: unknown, snapshot: Selection | null) {
+export function validateGeneratedPlan(input: unknown, snapshot: Selection | null, tableOutput: TableOutput) {
   if (!input || typeof input !== 'object' || !('actions' in input) || !Array.isArray(input.actions)) return validateAnswer(input, snapshot);
   if (input.actions.length > MAX_ACTIONS) throw new Error(`A plan supports at most ${MAX_ACTIONS} operations. Batch rows into one write.`);
   const labeled = input.actions.map(withLabel);
@@ -117,7 +118,20 @@ export function validateGeneratedPlan(input: unknown, snapshot: Selection | null
     const { range, format } = formatActionSchema.parse(action);
     if (format.numberFormat) formats.unshift({ bounds: parseRange(range), code: format.numberFormat.trim() });
   }
-  const actions = labeled.flatMap(action => expandAction(action, formats, snapshot?.dateSystem));
+  const expanded = labeled.flatMap(action => expandAction(action, formats, snapshot?.dateSystem));
+  // Anchored tables have already become independent cell writes plus an object.
+  // Drop just the object before applying table-only header and overlap rules.
+  const actions = tableOutput === 'excel-table' ? expanded : expanded.filter(action => !(action && typeof action === 'object' && 'kind' in action && action.kind === 'table'));
   if (actions.length > MAX_ACTIONS) throw new Error(`This plan expands to ${actions.length} worksheet operations; at most ${MAX_ACTIONS} are supported. Group cells by type, omit optional styling, or explain which part needs a separate request.`);
-  return validateAnswer({ ...input, actions }, snapshot);
+  const answer = validateAnswer({ ...input, actions }, snapshot);
+  if (actions.length === expanded.length) return answer;
+  // An object-only plan has no data to write. A structured formula or later
+  // step may depend on that object. Replan instead of offering a broken edit.
+  const writes = answer.actions.filter(action => action.kind === 'values' || action.kind === 'formulas');
+  const mayReferenceTable = writes.some(action => action.kind === 'formulas'
+    && action.cells.some(row => row.some(cell => String(cell).includes('['))));
+  if (!writes.length || answer.nextStep || mayReferenceTable) {
+    throw new Error('Use ordinary worksheet cells for this request. Supply the requested rows with values or write(), use A1 references for their formulas, and plan any follow-up without creating an Excel Table.');
+  }
+  return { ...answer, message: 'The proposed data will be written to ordinary worksheet cells.' };
 }

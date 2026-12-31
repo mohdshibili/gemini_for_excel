@@ -111,7 +111,7 @@ describe('Office.js writes', () => {
     expect(mock.original.values).toEqual(cells);
     expect(mock.sheet.tables.add).toHaveBeenCalledExactlyOnceWith(mock.original, true);
   });
-  it('creates the requested 20-row sales table when the third Gemini action has no preview label', async () => {
+  it('writes 20 ordinary sales rows and their date format even when Gemini adds an unrequested table', async () => {
     const mock = host([['']], 'A1');
     mock.original.isNullObject = true;
     const book = new ExcelWorkbook();
@@ -134,7 +134,7 @@ describe('Office.js writes', () => {
     const answer = await response.json();
     expect(response.status, JSON.stringify(answer)).toBe(200);
     expect(fetcher).toHaveBeenCalledOnce();
-    expect(answer.actions[2]).toEqual({ kind: 'table', range: 'A1:I21', label: 'Create Excel table' });
+    expect(answer.actions.map((action: { kind: string }) => action.kind)).toEqual(['values', 'format']);
 
     const dest = cellContents(cells.map(row => row.map(() => '')));
     const dates = { numberFormat: [] };
@@ -143,7 +143,7 @@ describe('Office.js writes', () => {
     await book.apply(answer.actions, selection);
     expect(dest.values).toEqual(cells);
     expect(dates.numberFormat).toEqual(rows.map(() => ['yyyy-mm-dd']));
-    expect(mock.sheet.tables.add).toHaveBeenCalledExactlyOnceWith(dest, true);
+    expect(mock.sheet.tables.add).not.toHaveBeenCalled();
   });
   it('uses the pinned worksheet ID, escapes literal formulas and tolerates sheet renaming', async () => {
     const mock = host();
@@ -170,7 +170,7 @@ describe('Office.js writes', () => {
     expect(ranges.get('B2:B3')!.numberFormat).toEqual([['yyyy-mm-dd'], ['yyyy-mm-dd']]);
     expect(ranges.get('C2:C3')!.formulas).toEqual([['=B2+1'], ['=B3+1']]);
     expect(mock.conditional.rules.map(rule => rule.address)).toEqual(['C2:C3']);
-    expect(mock.sheet.tables.add).toHaveBeenCalledExactlyOnceWith(mock.original, true);
+    expect(mock.sheet.tables.add).not.toHaveBeenCalled();
   });
   it.each([
     { epoch: 1462, system: '1900', dates: [45292, 45439, 45477, 45537, 45651] },

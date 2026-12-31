@@ -78,7 +78,7 @@ Once deployed, download **`https://YOUR-PROJECT.pages.dev/manifest.xml`** and up
 ### Example prompts
 
 - In the browser sample, choose **Example prompts → Calculate revenue for each row, then chart the results** to try a two-step task without an API key. Choose **Apply and continue** to write the formulas, then **Create chart** after reviewing the calculated data.
-- With a blank rectangle selected: “Fill this selection with fictional sales orders and turn it into an Excel table.”
+- “Make a table of fictional sales orders” writes headers and records into ordinary cells. For a native table with filter buttons, ask “Create an Excel Table of fictional sales orders” or “Convert this range into an Excel Table.”
 - With **Whole sheet** selected: “Total revenue by region, write the summary below the data, and chart it.”
 - On an empty sheet: “Create sample data.” Small datasets can be returned as rows directly. If Gemini twice fails to provide a usable plan for a plain sample-data request in a new conversation, the add-in offers its labeled, built-in fictional sales data.
 - “Create a PivotTable showing total Revenue by Region.” Review the source, fields, and destination, then choose **Create PivotTable**. The report opens on a new worksheet.

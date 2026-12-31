@@ -2,6 +2,7 @@ import { getQuickJSWASMModule, type QuickJSHandle } from '@cf-wasm/quickjs';
 import { z } from 'zod';
 import { MAX_ACTIONS, MAX_REQUEST_BYTES, nextStepSchema, parseRange, type Selection } from '../shared/contracts';
 import { validateGeneratedPlan } from './generated-plan';
+import type { TableOutput } from './table-output';
 
 const programSchema = z.object({ message: z.string().min(1).max(16000), script: z.string().min(1).max(32000), actions: z.array(z.never()).length(0).optional(), nextStep: nextStepSchema.optional() }).strict();
 
@@ -50,7 +51,7 @@ function scriptDiagnostic(name: string, message: string) {
   return 'The worksheet script stopped before it produced a plan.';
 }
 
-export async function runWorksheetProgram(input: unknown, snapshot: Selection, signal: AbortSignal) {
+export async function runWorksheetProgram(input: unknown, snapshot: Selection, signal: AbortSignal, tableOutput: TableOutput) {
   const program = programSchema.parse(input);
   const engine = await getQuickJSWASMModule();
   signal.throwIfAborted();
@@ -90,13 +91,13 @@ export async function runWorksheetProgram(input: unknown, snapshot: Selection, s
         if (text.length > MAX_REQUEST_BYTES || new TextEncoder().encode(text).length > MAX_REQUEST_BYTES) throw new Error('The generated worksheet plan exceeds 2 MB.');
         const plan = JSON.parse(text);
         if (program.nextStep) plan.nextStep = program.nextStep;
-        return validateGeneratedPlan(plan, snapshot);
+        return validateGeneratedPlan(plan, snapshot, tableOutput);
       } finally { result.value.dispose(); }
     } finally { vm.dispose(); }
   } finally { runtime.dispose(); }
 }
 
 export const PROGRAM_INSTRUCTION = `Only when computation or many repeated rows are needed, return JSON {"message":"Short description of the result or proposed edits.","script":"JavaScript function body here"}, without actions or calculations. JavaScript runs in a private calculation sandbox on the attached snapshot, never in Excel. Use ordinary loops, array methods, strings and arithmetic to generate, clean, filter, sort, group or reshape rows. No Office/Excel globals, network, imports, async work or external tools. For read-only analysis a script may return a plain text answer; for edits call helpers and omit return. The helper return values are range addresses, not response messages.
-Available inputs: values and formulas (2-D arrays), rows, cols, sheet.address and sheet.scope. All row/column offsets are zero-based RELATIVE to the top left of the shared rectangle, even if the address is BI12. cell(row,col) returns its A1 address. range(row,col,height,width) returns an A1 rectangle. write(matrix,row=0,col=0,label?) and writeFormulas(matrix,row=0,col=0,label?) infer dimensions and return the written range. format(address,formatObject,label?), table(address,label?), chart(type,title,sourceAddress,categoriesAddress,[{name,range}]) stage native operations in order. Write data before creating its table or chart. Chart numeric values must already be known (not freshly written formulas). Use at most eight operations: batch rows into a single rectangular write. Do not flatten existing formulas into values unless requested.
+Available inputs: values and formulas (2-D arrays), rows, cols, sheet.address and sheet.scope. All row/column offsets are zero-based RELATIVE to the top left of the shared rectangle, even if the address is BI12. cell(row,col) returns its A1 address. range(row,col,height,width) returns an A1 rectangle. write(matrix,row=0,col=0,label?) and writeFormulas(matrix,row=0,col=0,label?) infer dimensions and return the written range. format(address,formatObject,label?) and chart(type,title,sourceAddress,categoriesAddress,[{name,range}]) stage operations in order. Write data before charting it. Chart numeric values must already be known (not freshly written formulas). Use at most eight operations: batch rows into a single rectangular write. Do not flatten existing formulas into values unless requested.
 pivot(sourceAddress,rowFields,[{field,aggregate}],columnFields=[],label?) stages a native PivotTable on its own new sheet. Specify exact source headers. For example pivot(sheet.address,['Region'],[{field:'Revenue',aggregate:'sum'}]).
-For example, on a blank selection with room for two columns and three rows, a script for sample data plus a chart could be: const a=write([['Month','Units'],['Jan',8],['Feb',12]]); table(a); chart('column','Sample units',a,range(1,0,2,1),[{name:'Units',range:range(1,1,2,1)}]); Choose headers, data and dimensions to suit the actual request. When a user explicitly requests example/sample/mock data, GENERATE fictional rows even on a completely blank sheet. Usually fill the selected rectangle if appropriate; keep whole-sheet examples modest. If creating beside existing data, pick an empty destination. Do not invent real observations for analysis.`;
+For example, on a blank selection with room for two columns and three rows, a script for sample data plus a chart could be: const a=write([['Month','Units'],['Jan',8],['Feb',12]]); chart('column','Sample units',a,range(1,0,2,1),[{name:'Units',range:range(1,1,2,1)}]); Choose headers, data and dimensions to suit the actual request. When a user explicitly requests example/sample/mock data, GENERATE fictional rows even on a completely blank sheet. Usually fill the selected rectangle if appropriate; keep whole-sheet examples modest. If creating beside existing data, pick an empty destination. Do not invent real observations for analysis.`;

@@ -130,6 +130,8 @@ try {
         ]},
         'Calculate, then replace the result': input?.agent?.completed.length ? { message: 'Replace the calculated result.', actions: [{ kind: 'values', label: 'Fixed total', range: 'A1', cells: [[20]] }] } : { message: 'Calculate the first total.', actions: [{ kind: 'formulas', label: 'Compute total', range: 'A1', cells: [['=5+5']] }], nextStep: 'Inspect the result and replace it with a fixed total.' },
         'Fill selected cells': { message: 'Preview the 84 new values.', actions: [{kind:'values', range:'BI12:BO23', label:'Sales rows', cells:sampleRows}] },
+        'create a sample data table': { message: 'Sample records', actions: [{ kind: 'values', range: 'BI12:BO23', label: 'Sample records', cells: sampleRows }] },
+        'Convert this range into an Excel Table': { message: 'Use the existing records as the table source.', actions: [{ kind: 'table', range: 'BI12:BO23', label: 'Create Excel Table' }] },
         'Chart in an edited copy': { message: 'Add a note, a formula and a revenue chart.', actions: [
           {kind:'values', range:'I4', label:'Note', cells:[['=Revenue & units']]},
           {kind:'formulas', range:'I5', label:'Double revenue', cells:[['=G5*2']]},
@@ -139,9 +141,7 @@ try {
         'Draft Power Query M': { message: 'Use a named table called Orders.', actions: [], draft: { language: 'power-query-m', code: 'let Source = Excel.CurrentWorkbook(){[Name="Orders"]}[Content]\nin Source' } },
         'Draft VBA': { message: 'Review the macro in Excel.', actions: [], draft: { language: 'vba', code: 'Sub FitColumns()\n    Selection.Columns.AutoFit\nEnd Sub' } },
       };
-      const answer = advanced[input?.prompt] ?? (input?.prompt === 'create a sample data table' ? { message: 'Sample records', actions: [
-        { kind: 'values', range: 'BI12:BO23', label: 'Sample records', cells: sampleRows }, { kind: 'table', range: 'BI12:BO23', label: 'Create table' },
-      ] } : input && /color/i.test(input.prompt) ? {
+      const answer = advanced[input?.prompt] ?? (input && /color/i.test(input.prompt) ? {
         message: 'Review the header, body, and total colors. All values and formulas are preserved.',
         actions: input.selection ? [
           { kind: 'format', label: 'Body colors', range: 'C4:G14', format: { fillColor: '#E8F3EC', fontColor: '#173F2D' } },
@@ -595,10 +595,14 @@ try {
   await wait('document.querySelector(".proposal .primary-button")?.textContent === "Applied"');
   assert.equal(await evaluate('document.querySelectorAll(".message--user").length'), 1);
   assert.deepEqual(requests.at(-1).history, []);
-  assert.deepEqual(await evaluate('window.__tablesCreated'), [['Sheet1!BI12:BO23', true]]);
+  assert.deepEqual(await evaluate('window.__tablesCreated'), []);
   assert.equal(await evaluate('window.__officeRanges["BI12:BO23"].values[11][6]'), 77);
   assert.match(await evaluate('document.querySelector(".change-report summary").textContent'), /84 cells verified · 84 changed/);
-  console.log('PASS screenshot workflow: restored draft on failure, clean retry, automatic 84-cell write and native table call at BI12:BO23');
+  await click('[aria-label="New conversation"]');
+  await submit('Convert this range into an Excel Table');
+  await wait('document.querySelector(".proposal .primary-button")?.textContent === "Applied"');
+  assert.deepEqual(await evaluate('window.__tablesCreated'), [['Sheet1!BI12:BO23', true]]);
+  console.log('PASS restored draft, clean retry and 84 ordinary cells; native Excel Table only on explicit conversion');
   await click('[aria-label="New conversation"]');
   await contextMode('sheet');
   await submit('Create a PivotTable');
