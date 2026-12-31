@@ -1,11 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowDownToLine, ArrowRight, ArrowUp, Asterisk, ChartColumn, Check, CheckCheck, ChevronDown, Copy, ExternalLink, FileSpreadsheet, Grid2X2, KeyRound, LoaderCircle, MessageSquarePlus, Monitor, Moon, RotateCcw, Settings2, ShieldCheck, Square, Sun, Table2, WandSparkles, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowRight, ArrowUp, Asterisk, ChartColumn, Check, CheckCheck, ChevronDown, Copy, ExternalLink, FileSpreadsheet, KeyRound, LoaderCircle, MessageSquarePlus, Monitor, Moon, RotateCcw, Settings2, ShieldCheck, Square, Sun, Table2, WandSparkles, X } from 'lucide-react';
 import { type Answer, type Cell, type CellFormat, type ChatRequest, type ContextMode, type Selection, DEFAULT_MODEL, MAX_REQUEST_BYTES, columnName, literalCell, modelIdSchema, parseRange, sourceSnapshot } from '../shared/contracts';
 import { calendarDate } from '../shared/excel-dates';
 import { connectWorkbook, DemoWorkbook, UnconfirmedWrite, type Workbook } from './workbook';
 import { needsFormulaReview } from './auto-apply';
 import { isCellWrite, summarizeChanges, type CellWrite, type ChangeReport } from './change-report';
 import { CellComparison } from './CellComparison';
+import { WorksheetOptions } from './WorksheetOptions';
 import { agentExample, demoAnswer } from './demo';
 import { runWorksheetTask } from './worksheet-task';
 import { useTheme, type ThemePreference } from './theme';
@@ -285,20 +286,20 @@ export function App() {
           </article>)}</div>
           {busy && !awaitingStep && <div className="thinking" role="status"><Asterisk size={18} className="spin" /><span>{applying ? 'Applying worksheet changes…' : latest?.applied && latest.answer?.nextStep ? 'Checking the updated cells for the next step…' : contextMode === 'sheet' ? 'Working with your sheet…' : contextMode === 'selection' ? 'Working with your selection…' : 'Thinking…'}</span></div>}
           {writeOperation === 'undo' && <div className="thinking" role="status"><LoaderCircle size={16} className="spin" />Restoring cell contents…</div>}
+          {writeOperation === 'highlight' && <div className="thinking" role="status"><LoaderCircle size={16} className="spin" />Highlighting formulas…</div>}
         </div>
         <div className="composer-area">
           {(error || selectionError) && <div className="error-banner" role="alert"><span>{error || selectionError}</span><button aria-label="Dismiss error" className="icon-button" onClick={() => { setError(''); setSelectionError(''); }}><X size={16} /></button></div>}
           <form className="composer" onSubmit={send}>
             <label className="sr-only" htmlFor="prompt">Ask Gemini about your spreadsheet</label>
-            <textarea ref={input} id="prompt" value={prompt} readOnly={busy} maxLength={8000} rows={1} placeholder="Ask Gemini…" onChange={(e) => setPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
+            <textarea ref={input} id="prompt" value={prompt} readOnly={busy} maxLength={8000} rows={1} placeholder={configReady && sample ? 'Try a sample prompt…' : 'Ask Gemini…'} onChange={(e) => setPrompt(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
             <div className="composer-bottom">
-              <div className="context-picker"><Grid2X2 size={13} /><select id="context-mode" aria-label="Cells to share with Gemini" value={contextMode} disabled={busy || applying} onChange={(e) => setContextMode(e.target.value as ContextMode)}><option value="sheet">Whole sheet</option><option value="selection">Selection</option><option value="none">No cells</option></select><ChevronDown size={12} /></div>
-              <span className="context-detail" title={selection ? `${selection.sheetName}!${selection.address} · ${selection.values.length * selection.values[0].length} cells` : undefined}>{contextMode === 'none' ? '' : selection ? `${selection.sheetName}!${selection.address}` : selectionError ? 'Unavailable' : 'Reading sheet…'}</span>
+              <WorksheetOptions mode={contextMode} onModeChange={setContextMode} selection={selection} readFailed={!!selectionError}
+                autoApply={autoApply} onAutoApplyChange={setAutoApply} locked={busy || applying}
+                onHighlight={() => { void highlightExisting(); }} onConnect={sample && configReady ? () => setSettings(true) : undefined} />
               {busy ? <button type="button" className="send-button" aria-label="Stop request" title={applying ? 'Stop after the current write' : 'Stop task'} onClick={() => controller.current?.abort()}><Square size={14} fill="currentColor" /></button> : <button className="send-button" aria-label="Send message" title="Send message (Enter)" type="submit" disabled={!prompt.trim() || !configReady || applying}><ArrowUp size={18} /></button>}
             </div>
           </form>
-          {contextMode !== 'none' && <div className="edit-options"><label className="edit-mode"><input type="checkbox" checked={autoApply} disabled={busy || applying} onChange={e => setAutoApply(e.target.checked)} />Auto-apply edits<small>{autoApply ? 'Can replace cell contents' : 'Review before writing'}</small></label><button type="button" className="text-button formula-command" disabled={!selection || busy || applying} title={selection ? `Color formula text in ${selection.sheetName}!${selection.address}` : undefined} onClick={() => { void highlightExisting(); }}><span aria-hidden="true">ƒx</span>{writeOperation === 'highlight' ? 'Highlighting…' : 'Highlight formulas'}</button></div>}
-          <p className="composer-footnote">{sample ? <>Local demo · <button disabled={!configReady} onClick={() => setSettings(true)}>Connect Gemini</button></> : contextMode === 'sheet' ? 'Shares used cells and chat with Gemini.' : contextMode === 'selection' ? 'Shares selected cells and chat with Gemini.' : 'Shares chat only. No cells are sent.'}</p>
         </div>
       </aside>
     </main>

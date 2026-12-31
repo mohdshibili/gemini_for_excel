@@ -189,9 +189,24 @@ try {
     await wait(`${element} && !${element}.disabled`);
     await evaluate(`${element}.click()`);
   };
+  const pressKey = async (key, keyCode, text = '') => {
+    const event = { key, code: key, windowsVirtualKeyCode: keyCode };
+    await send('Input.dispatchKeyEvent', { ...event, type: 'keyDown', text });
+    await send('Input.dispatchKeyEvent', { ...event, type: 'keyUp' });
+  };
   const contextMode = async (mode) => {
-    await evaluate(`(() => { const control = document.querySelector('#context-mode'); control.value = ${JSON.stringify(mode)}; control.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-    await wait(`!document.querySelector('.context-detail').textContent.includes('Reading sheet')`);
+    await click('.scope-trigger[aria-expanded="false"]');
+    await click(`.scope-panel:not([hidden]) input[name="worksheet-scope"][value="${mode}"]`);
+    if (mode === 'none') assert.equal(await evaluate('document.querySelector(".worksheet-tools")'), null);
+    else await wait(`document.querySelector('.context-detail')?.textContent.includes('!')`);
+    await click('.scope-trigger[aria-expanded="true"]');
+  };
+  const enableAutoApply = async () => {
+    await click('.scope-trigger[aria-expanded="false"]');
+    assert.equal(await evaluate('document.querySelector(".edit-mode input").checked'), false);
+    await click('.scope-panel:not([hidden]) .edit-mode input');
+    await click('.scope-trigger[aria-expanded="true"]');
+    assert.equal(await evaluate('document.querySelector(".auto-apply-status").innerText'), 'Auto-apply on');
   };
   const capture = async (name) => {
     await evaluate('document.fonts.ready');
@@ -218,11 +233,12 @@ try {
     await click('.platform-picker button:nth-child(2)');
     assert.ok(await evaluate('document.querySelector("#platform-guide").textContent.includes("Trusted Add-in Catalogs")'));
     await click('.report-link');
-    await wait('document.querySelector(".starter:not(:disabled)") && document.querySelector("#context-mode")');
+    await wait('document.querySelector(".starter:not(:disabled)") && document.querySelector(".scope-trigger")');
     assert.equal(await evaluate('document.querySelector("#prompt").value'), 'Calculate revenue from units and unit price');
     assert.equal(await evaluate('document.querySelectorAll(".message").length'), 0, 'Example is a draft until sent');
     await mediaTheme('light');
-    await click('[aria-label="Settings"]');
+    await click('.scope-trigger');
+    await click('.scope-panel:not([hidden]) .scope-note button');
     await click('input[name="appearance"][value="light"]');
     await hasTheme('light');
     await click('[aria-label="Close dialog"]');
@@ -349,6 +365,22 @@ try {
     await wait('document.querySelector(".excel-host .starter:not(:disabled)")');
     await hasTheme('dark');
     await capture(`excel-dark-welcome-${width}`);
+    assert.doesNotMatch(await evaluate('document.querySelector(".composer-area").innerText'), /Auto-apply|Highlight formulas|Shares used cells|C4:G14/);
+    await evaluate('document.querySelector(".scope-trigger").focus()');
+    await pressKey('Enter', 13, '\r');
+    assert.equal(await evaluate('document.querySelector(".scope-trigger").getAttribute("aria-expanded")'), 'true', 'Enter opens worksheet options');
+    await wait('document.querySelector(".scope-panel:not([hidden]) .context-detail")?.innerText.includes("Sheet1!C4:G14")');
+    assert.ok(await evaluate('(() => { const r = document.querySelector(".scope-panel").getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= document.querySelector(".composer").getBoundingClientRect().top; })()'), 'Options fit above the composer');
+    if (width === 320) await capture('excel-dark-worksheet-options');
+    await pressKey('Tab', 9);
+    assert.equal(await evaluate('document.activeElement.name'), 'worksheet-scope');
+    await pressKey('Escape', 27);
+    await wait('document.querySelector(".scope-panel").hidden && document.activeElement.matches(".scope-trigger")');
+    await click('.scope-trigger');
+    const promptPoint = await evaluate('(() => { const r = document.querySelector("#prompt").getBoundingClientRect(); return {x:r.x + 6, y:r.y + 6}; })()');
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...promptPoint });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...promptPoint });
+    await wait('document.querySelector(".scope-panel").hidden && document.activeElement.matches("#prompt")');
     await submit('Create a monthly sales table');
     await wait('document.querySelector(".proposal-table thead")');
     assert.equal(await evaluate('document.querySelector(".proposal-details").open'), false);
@@ -443,7 +475,7 @@ try {
   await reopenExcel();
   await contextMode('selection');
   console.log('PASS fixed holiday dates, readable preview, compact receipt and inline verification failure at E3');
-  await click('.edit-mode input');
+  await enableAutoApply();
   await submit('Calculate, then replace the result');
   await wait('document.querySelectorAll(".message--assistant").length === 2 && document.querySelector(".message--assistant:last-child .review-note")');
   assert.equal(requests.at(-1).selection.values[0][0], 10);
@@ -541,8 +573,7 @@ try {
   assert.match(requests.at(-1).history.at(-1).text, /undone/i);
   await click('[aria-label="New conversation"]');
   console.log('PASS Excel compare all 84 cells before Apply, conflict refusal, verified Undo, and fresh chat context');
-  assert.equal(await evaluate('document.querySelector(".edit-mode input").checked'), false);
-  await click('.edit-mode input');
+  await enableAutoApply();
   await submit('Fill selected cells');
   await wait('document.querySelector(".proposal .secondary-button")?.textContent === "Undo cell edit"');
   await click('.proposal .secondary-button');
@@ -598,7 +629,8 @@ try {
   serverConfigured = false;
   await reopenExcel();
   const chatsBeforeHighlight = requests.length;
-  await click('.formula-command');
+  await click('.scope-trigger');
+  await click('.scope-panel:not([hidden]) .formula-command');
   await wait('document.querySelector(".toast")?.textContent.includes("C4:G14")');
   assert.equal(await evaluate('window.__officeRanges["C4:G14"].conditionalFormats.items[0].custom.rule.formulaR1C1'), '=ISFORMULA(RC)');
   assert.deepEqual(await evaluate('(() => { const {font, fill} = window.__officeRanges["C4:G14"].conditionalFormats.items[0].custom.format; return [font.color, fill.color ?? null]; })()'), ['#216344', null]);

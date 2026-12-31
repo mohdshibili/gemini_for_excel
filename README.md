@@ -1,6 +1,6 @@
 # Gemini for Excel
 
-A Gemini agent for Excel. Give it a goal such as “Calculate revenue for each row, then chart the results.” The agent can write the formulas, read back Excel’s calculated values, then build a chart from those values. Review each step by default or turn on **Auto-apply edits** below the prompt for the current pane session.
+A Gemini agent for Excel. Give it a goal such as “Calculate revenue for each row, then chart the results.” The agent can write the formulas, read back Excel’s calculated values, then build a chart from those values. Review each step by default or open the **Whole sheet** menu in the prompt box and turn on **Auto-apply edits** for the current pane session.
 
 The browser preview includes an interactive sample workbook and clearly labeled local sample responses. Connecting a Gemini key enables real responses in either the browser preview or Excel.
 
@@ -8,7 +8,7 @@ The browser preview includes an interactive sample workbook and clearly labeled 
 
 Use the **sun / moon button** at the top of the assistant to switch between light and dark. **Settings → Appearance** also offers **Auto**, which follows Excel's theme when supported and otherwise your system. The theme choice is saved on this device. Chat, change previews, charts, and settings all follow the selected theme.
 
-Gemini highlights formula results with **dark green text** and preserves each cell’s background. To color existing formulas or update an older filled highlight, choose **Whole sheet** (used cells) or **Selection**, then **Highlight formulas** below the prompt. No API key is needed. On ExcelApi 1.6+ the saved conditional formatting rule follows recalculation; replacing a formula with a fixed value reveals the original font color. Literal text such as `=A1` keeps its formatting. Edited `.xlsx` copies use the same text-only rule for formula writes.
+Gemini highlights formula results with **dark green text** and preserves each cell’s background. To color existing formulas or update an older filled highlight, open the scope menu in the prompt box, choose **Whole sheet** (used cells) or **Selection**, then **Highlight formulas** in the same menu. No API key is needed. On ExcelApi 1.6+ the saved conditional formatting rule follows recalculation; replacing a formula with a fixed value reveals the original font color. Literal text such as `=A1` keeps its formatting. Edited `.xlsx` copies use the same text-only rule for formula writes.
 
 ## Start locally
 
