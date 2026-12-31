@@ -59,7 +59,7 @@ const officeStub = `
       } }, format: { fill: {}, font: {}, autofitColumns() {} } };
   }
   window.Excel = { createWorkbook: async base64 => { if (!window.__fileClosed) throw new Error('Export left open'); window.__openedCopy = base64; }, HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, run: async (callback) => callback({ workbook: {
-    getSelectedRange: () => range(window.__selectedAddress), worksheets: { getActiveWorksheet: () => sheet, getItem: () => sheet, add: newReport }
+    application: { load() {}, calculationMode: 'Automatic', calculationState: 'Done' }, getSelectedRange: () => range(window.__selectedAddress), worksheets: { getActiveWorksheet: () => sheet, getItem: () => sheet, add: newReport }
   }, sync: async () => {} }) };
 `;
 await fs.mkdir(root, { recursive: true });
@@ -124,6 +124,7 @@ try {
       }
       const sampleRows = [Array.from({length:7}, (_,i) => `Column ${i+1}`), ...Array.from({length:11}, (_,r) => Array.from({length:7}, (_,c) => r*7+c+1))];
       const advanced = {
+        'Calculate, then replace the result': input?.agent?.completed.length ? { message: 'Replace the calculated result.', actions: [{ kind: 'values', label: 'Fixed total', range: 'A1', cells: [[20]] }] } : { message: 'Calculate the first total.', actions: [{ kind: 'formulas', label: 'Compute total', range: 'A1', cells: [['=5+5']] }], nextStep: 'Inspect the result and replace it with a fixed total.' },
         'Fill selected cells': { message: 'Preview the 84 new values.', actions: [{kind:'values', range:'BI12:BO23', label:'Sales rows', cells:sampleRows}] },
         'Chart in an edited copy': { message: 'Add a note, a formula and a revenue chart.', actions: [
           {kind:'values', range:'I4', label:'Note', cells:[['=Revenue & units']]},
@@ -293,6 +294,23 @@ try {
       console.log(`PASS ${width}px ${type}: preview, exact source, create, duplicate-apply guard; compact reply ${Math.round(height)}px`);
       await click('[aria-label="New conversation"]');
     }
+    const example = 'Calculate revenue for each row, then chart the results';
+    await submit(example);
+    await wait('document.querySelector(".proposal .primary-button").textContent === "Apply and continue"');
+    await click('.proposal .secondary-button');
+    await wait('document.querySelector(".task-outcome")?.textContent.includes("Task stopped")');
+    assert.equal(await evaluate('document.querySelector(".proposal .primary-button").disabled'), true);
+    assert.equal(await evaluate('document.querySelectorAll(".spreadsheet .formula-cell").length'), 0);
+    await click('[aria-label="New conversation"]');
+    await submit(example);
+    await click('.proposal .primary-button');
+    await wait('document.querySelectorAll(".message--assistant").length === 2 && document.querySelector(".message--assistant:last-child .chart-source")');
+    assert.equal(await evaluate('document.querySelectorAll(".spreadsheet .formula-cell").length'), 8);
+    assert.match(await evaluate('document.querySelector(".message--assistant:last-child .message-byline").textContent'), /Step 2/);
+    assert.match(await evaluate('document.querySelector(".message--assistant:last-child .chart-source").textContent'), /Revenue: F2:F9/);
+    await click('.message--assistant:last-child .primary-button');
+    await wait('document.querySelector(".message--assistant:last-child .primary-button").textContent === "Chart created"');
+    console.log(`PASS ${width}px local agent: stop before a write, then approve revenue formulas and chart the calculated results`);
   }
 
   mockHost = true;
@@ -387,6 +405,29 @@ try {
     await send('Input.insertText', { text });
   };
   await reopenExcel();
+  await contextMode('selection');
+  await click('.edit-mode input');
+  await submit('Calculate, then replace the result');
+  await wait('document.querySelectorAll(".message--assistant").length === 2 && document.querySelector(".message--assistant:last-child .review-note")');
+  assert.equal(requests.at(-1).selection.values[0][0], 10);
+  assert.equal(requests.at(-1).selection.formulas[0][0], '=5+5');
+  assert.equal(requests.at(-1).agent.completed[0].operations[0].range, 'A1');
+  assert.match(await evaluate('document.querySelector(".message--assistant:last-child .review-note").textContent'), /Replaces 1 existing formula/);
+  assert.equal(await evaluate('window.__officeRanges.A1.formulas[0][0]'), '=5+5');
+  await reopenExcel();
+  await contextMode('selection');
+  await submit('Calculate, then replace the result');
+  assert.equal(await evaluate('window.__officeRanges.A1.formulas[0][0]'), '');
+  await evaluate('window.__selectedAddress = "BI12:BO23"');
+  failNextChat = true;
+  await click('.proposal .primary-button');
+  await wait('document.querySelector(".task-outcome")?.textContent.includes("Applied changes remain")');
+  assert.equal(requests.at(-1).selection.address, 'A1');
+  assert.equal(await evaluate('document.querySelectorAll(".message--user").length'), 1);
+  assert.equal(await evaluate('document.querySelector("#prompt").value'), '');
+  assert.equal(await evaluate('window.__officeRanges.A1.formulas[0][0]'), '=5+5');
+  await reopenExcel();
+  console.log('PASS Excel agent: verified calculation read-back, per-step auto-apply guard, pinned selection, failure after a confirmed write');
   await submit('Chart in an edited copy');
   assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".comparison-table tbody tr"), tr => tr.lastElementChild.classList.contains("formula-cell"))'), [false, true], 'Literal = text remains an ordinary value; the actual formula is highlighted');
   await click('.proposal .secondary-button');

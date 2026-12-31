@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const MAX_CELLS = 2000;
 export const MAX_ACTIONS = 8;
+export const MAX_AGENT_STEPS = 4;
 export const MAX_SHEET_CELLS = 20000;
 export const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 export type ContextMode = 'sheet' | 'selection' | 'none';
@@ -126,8 +127,10 @@ export type PivotAction = z.infer<typeof pivotActionSchema>;
 export const actionSchema = z.discriminatedUnion('kind', [cellActionSchema, chartActionSchema, formatActionSchema, tableActionSchema, pivotActionSchema]);
 export type Action = z.infer<typeof actionSchema>;
 const draftSchema = z.object({ language: z.enum(['power-query-m', 'vba']), code: z.string().trim().min(1).max(16000) }).strict();
-export const answerSchema = z.object({ message: z.string().min(1).max(16000), actions: z.array(actionSchema).max(MAX_ACTIONS), draft: draftSchema.optional() }).strict()
-  .refine(answer => !answer.draft || !answer.actions.length, 'A code draft is for manual use and cannot include workbook actions.');
+export const nextStepSchema = z.string().trim().min(1).max(240);
+export const answerSchema = z.object({ message: z.string().min(1).max(16000), actions: z.array(actionSchema).max(MAX_ACTIONS), draft: draftSchema.optional(), nextStep: nextStepSchema.optional() }).strict()
+  .refine(answer => !answer.draft || !answer.actions.length, 'A code draft is for manual use and cannot include workbook actions.')
+  .refine(answer => !answer.nextStep || answer.actions.length > 0, 'A follow-up step needs a worksheet change to observe.');
 export type Answer = z.infer<typeof answerSchema>;
 
 function validatePivotLayout(action: PivotAction, [headers, ...records]: Matrix) {
@@ -140,13 +143,24 @@ function validatePivotLayout(action: PivotAction, [headers, ...records]: Matrix)
   }
 }
 
+const agentStepReceipt = z.object({
+  operations: z.array(z.object({ kind: z.enum(['values', 'formulas', 'format', 'chart', 'table', 'pivot']), range: sheetRangeSchema, label: z.string().min(1).max(160) }).strict()).min(1).max(MAX_ACTIONS),
+  cellsChanged: z.number().int().min(0).max(MAX_ACTIONS * MAX_CELLS),
+  nextStep: nextStepSchema,
+}).strict();
+export type AgentStepReceipt = z.infer<typeof agentStepReceipt>;
 export const requestSchema = z.object({
   prompt: z.string().trim().min(1).max(8000),
   model: modelIdSchema.optional(),
   selection: selectionSchema.nullable(),
   history: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(16000) })).max(12).default([]),
-});
+  agent: z.object({ completed: z.array(agentStepReceipt).max(MAX_AGENT_STEPS - 1) }).strict().optional(),
+}).refine(request => !request.agent || request.selection !== null, 'A worksheet agent task needs shared cells.');
 export type ChatRequest = z.infer<typeof requestSchema>;
+
+export function checkContinuation(answer: Answer, agent: ChatRequest['agent']) {
+  if (answer.nextStep && (!agent || agent.completed.length >= MAX_AGENT_STEPS - 1)) throw new Error('No follow-up steps are available. Return a final plan or explain what remains.');
+}
 
 export function contains(outer: ReturnType<typeof parseRange>, inner: ReturnType<typeof parseRange>) {
   return inner.startRow >= outer.startRow && inner.endRow <= outer.endRow && inner.startCol >= outer.startCol && inner.endCol <= outer.endCol;

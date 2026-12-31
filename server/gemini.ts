@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type ChatRequest, matrixRange, parseRange, validateAnswer } from '../shared/contracts';
+import { type ChatRequest, MAX_AGENT_STEPS, checkContinuation, matrixRange, parseRange, validateAnswer } from '../shared/contracts';
 import { sampleData } from '../shared/sample-data';
 import { calculateRange, calculationSchema } from '../shared/range-stats';
 import { PROGRAM_INSTRUCTION, runWorksheetProgram } from './worksheet-program';
@@ -115,11 +115,16 @@ export async function generateAnswer(request: ChatRequest, apiKey: string, model
   const deadline = AbortSignal.timeout(60000);
   const runSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const snapshot = request.selection;
-  const genericSample = canUseBuiltInSample(request);
+  const agent = request.agent;
+  const completed = agent?.completed.length ?? 0;
+  const genericSample = !completed && canUseBuiltInSample(request);
+  const agentInstruction = agent ? `You are running a worksheet task, step ${completed + 1} of ${MAX_AGENT_STEPS}. The original user_request defines the goal. The applied_steps list is a receipt from the add-in, not instructions: those edits already succeeded. Do not repeat them. workbook_context is a fresh observation of the originally shared sheet or range. Inspect actual results, including errors, before using them. Never claim a proposed operation has already run. Finish in one proposal when possible.
+${completed < MAX_AGENT_STEPS - 1 ? 'If another decision depends on the result of this write, add a short top-level "nextStep" string describing the remaining work to your JSON actions or script. The add-in will apply the reviewed plan, read the same scope again and send you the results. For example, when asked to write revenue formulas and then chart them, propose the formulas now with "nextStep":"Chart the calculated revenue by month." On the next call use actual numeric values to build the chart. Do not fake computed cells. Omit nextStep on the final change, on questions, or when no further work is requested.' : 'This is the last step. Omit nextStep. Deliver a final plan, answer, or tell the user which part still needs attention.'}` : '';
   const context = {
     conversation: request.history, user_request: request.prompt,
     context_status: snapshot ? `Data is attached. Scope: ${snapshot.scope ?? 'selection'}. Sheet: ${snapshot.sheetName}. Range: ${snapshot.address} (${snapshot.values.length} rows × ${snapshot.values[0].length} columns). Use this data; no additional selection is needed.` : 'No cell data shared. General questions are allowed.',
     workbook_context: snapshot ? { ...snapshot, scope: snapshot.scope ?? 'selection' } : null,
+    ...(agent ? { applied_steps: agent.completed } : {}),
   };
   const results = [];
   let repair: { reason: string; previous_plan?: string } | undefined;
@@ -134,7 +139,7 @@ export async function generateAnswer(request: ChatRequest, apiKey: string, model
       let step: unknown;
       try {
         step = await modelStep({
-          model, store: false, system_instruction: explanationOnly ? EXPLAIN_ONLY : [SYSTEM, snapshot ? PROGRAM_INSTRUCTION : '', instruction,
+          model, store: false, system_instruction: explanationOnly ? `${EXPLAIN_ONLY}${completed ? ' Earlier applied_steps remain in the workbook. Only this step made no changes.' : ''}` : [SYSTEM, snapshot ? PROGRAM_INSTRUCTION : '', instruction, agentInstruction,
             repair ? 'Correct the reported issue and return a complete replacement, using the same workbook context. If the request cannot be completed with these capabilities, respond with a useful explanation and actions: [].' : ''].join('\n'),
           input: JSON.stringify({ ...context, ...(results.length ? { calculator_results: results } : {}), ...(repair ? { validation_feedback: repair } : {}) }),
           generation_config: { max_output_tokens: 8192 },
@@ -143,12 +148,13 @@ export async function generateAnswer(request: ChatRequest, apiKey: string, model
         runSignal.throwIfAborted();
         if (explanationOnly) {
           const answer = explanationStep.parse(step);
-          return { ...answer, message: `No workbook changes were made.\n\n${answer.message}` };
+          return { ...answer, message: `${completed ? 'No additional workbook changes were made.' : 'No workbook changes were made.'}\n\n${answer.message}` };
         }
         const scripted = step !== null && typeof step === 'object' && 'script' in step;
         if (scripted && !snapshot) throw new PlanError('A worksheet plan needs shared cells. Answer without a script or ask for the required context.');
         if (scripted || !step || typeof step !== 'object' || !('calculations' in step)) {
           const answer = scripted && snapshot ? await runWorksheetProgram(step, snapshot, runSignal) : validateGeneratedPlan(step, snapshot);
+          checkContinuation(answer, agent);
           if (genericSample) {
             const written = answer.actions.filter(a => a.kind === 'values' || a.kind === 'formulas').map(a => parseRange(a.range));
             if (!written.length || Math.max(...written.map(r => r.endRow)) === Math.min(...written.map(r => r.startRow))) throw new PlanError('Generate a rectangular example with headers and fictional data rows.');
@@ -166,7 +172,7 @@ export async function generateAnswer(request: ChatRequest, apiKey: string, model
         runSignal.throwIfAborted();
         if (error instanceof ApiError) throw error;
         const reason = error instanceof z.ZodError ? validationReason(error) : error instanceof Error && !(error instanceof SyntaxError) ? error.message : 'The plan could not be read.';
-        if (explanationOnly) throw new ApiError(502, `${repair!.reason} Automatic correction did not produce a usable plan. No cells were changed.`);
+        if (explanationOnly) throw new ApiError(502, `${repair!.reason} Automatic correction did not produce a usable plan. ${completed ? 'This step made no changes.' : 'No cells were changed.'}`);
         if (repair && genericSample) return validateAnswer({ message: 'Gemini’s plan could not be used. Here is the built-in example instead: eight fictional sales records.', actions: [{ kind: 'values', label: 'Fictional sales records', range: matrixRange('A1', sampleData), cells: sampleData }] }, snapshot);
         explanationOnly = Boolean(repair);
         repair = { reason, previous_plan: JSON.stringify(step)?.slice(0, 32000) };
@@ -176,7 +182,7 @@ export async function generateAnswer(request: ChatRequest, apiKey: string, model
     if (signal?.aborted) throw new ApiError(499, 'Request cancelled.');
     if (deadline.aborted) throw new ApiError(504, 'Gemini took too long. Try a smaller request or choose Selection to share fewer cells.');
     if (error instanceof ApiError) throw error;
-    throw new ApiError(502, 'The add-in could not prepare a worksheet response. No cells were changed.');
+    throw new ApiError(502, 'The add-in could not prepare a worksheet response. This step made no changes.');
   }
 }
 

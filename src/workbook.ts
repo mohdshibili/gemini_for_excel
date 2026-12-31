@@ -10,6 +10,7 @@ export interface Workbook {
   mode: 'excel' | 'demo';
   readSelection(): Promise<Selection>;
   readSheet(): Promise<Selection>;
+  readAfterStep(source: Selection, actions: Action[], signal: AbortSignal): Promise<Selection>;
   apply(actions: Action[], snapshot: Selection): Promise<ChangeReport>;
   readonly undoableReport?: ChangeReport;
   forgetUndo(): void;
@@ -101,6 +102,10 @@ export class DemoWorkbook extends WorkbookSession implements Workbook {
     return { sheetId: 'sample-sales', sheetName: 'Sales', address, values: slice(this.data), formulas: slice(this.formulas) };
   }
   async readSelection(): Promise<Selection> { return this.snapshot(this.address); }
+  async readAfterStep(source: Selection, _actions: Action[], signal: AbortSignal) {
+    signal.throwIfAborted();
+    return source.scope === 'sheet' ? this.readSheet() : this.snapshot(source.address);
+  }
   async readSheet(): Promise<Selection> {
     let top = Infinity, left = Infinity, bottom = 0, right = 0;
     for (const matrix of [this.data, this.formulas]) matrix.forEach((row, ri) => row.forEach((value, ci) => {
@@ -197,6 +202,15 @@ async function sheetSnapshot(context: Excel.RequestContext, sheet: Excel.Workshe
   return { ...snapshotFromRange(range, sheet, 'sheet'), scope: 'sheet' };
 }
 
+async function pinnedSnapshot(context: Excel.RequestContext, sheet: Excel.Worksheet, source: Selection) {
+  if (source.scope === 'sheet') return sheetSnapshot(context, sheet);
+  const range = sheet.getRange(source.address);
+  sheet.load('id,name');
+  range.load('address,values,formulas');
+  await context.sync();
+  return snapshotFromRange(range, sheet);
+}
+
 function applyFormat(target: Excel.Range, format: CellFormat, address: string) {
   if (format.fillColor !== undefined) target.format.fill.color = format.fillColor;
   if (format.fontColor !== undefined) target.format.font.color = format.fontColor;
@@ -239,6 +253,35 @@ export class ExcelWorkbook extends WorkbookSession implements Workbook {
     if (!Office.context.requirements.isSetSupported('ExcelApi', '1.4')) throw new Error('Whole sheet requires ExcelApi 1.4. Update Excel or choose Selection.');
     return Excel.run((context) => sheetSnapshot(context, context.workbook.worksheets.getActiveWorksheet()));
   }
+  async readAfterStep(source: Selection, actions: Action[], signal: AbortSignal) {
+    return Excel.run(async context => {
+      signal.throwIfAborted();
+      const sheet = context.workbook.worksheets.getItem(source.sheetId);
+      if (actions.some(isCellWrite)) {
+        const app = context.workbook.application;
+        const canReadState = Office.context.requirements.isSetSupported('ExcelApi', '1.9');
+        app.load(canReadState ? 'calculationMode,calculationState' : 'calculationMode');
+        await context.sync();
+        if (app.calculationMode !== 'Automatic') {
+          const observed = await pinnedSnapshot(context, sheet, source);
+          const hasFormula = observed.formulas.some(row => row.some(cell => typeof cell === 'string' && cell.startsWith('=')));
+          if (!hasFormula) return observed;
+          throw new Error('Enable automatic calculation in Excel and ask for the remaining work so Gemini can use current formula results.');
+        }
+        if (canReadState) {
+          for (let attempt = 0; app.calculationState !== 'Done'; attempt++) {
+            signal.throwIfAborted();
+            if (attempt === 10) throw new Error('Excel is still calculating. Ask for the remaining work once calculation finishes.');
+            await new Promise(resolve => setTimeout(resolve, 300));
+            app.load('calculationState');
+            await context.sync();
+          }
+        }
+      }
+      signal.throwIfAborted();
+      return pinnedSnapshot(context, sheet, source);
+    });
+  }
   async readSelection(): Promise<Selection> {
     return Excel.run(async (context) => {
       const range = context.workbook.getSelectedRange();
@@ -271,15 +314,7 @@ export class ExcelWorkbook extends WorkbookSession implements Workbook {
     }
     return Excel.run(async (context) => {
       const sheet = context.workbook.worksheets.getItem(snapshot.sheetId);
-      let current: Selection;
-      if (snapshot.scope === 'sheet') current = await sheetSnapshot(context, sheet);
-      else {
-        const original = sheet.getRange(snapshot.address);
-        sheet.load('id,name');
-        original.load('address,values,formulas');
-        await context.sync();
-        current = snapshotFromRange(original, sheet);
-      }
+      const current = await pinnedSnapshot(context, sheet, snapshot);
       if (!sameSnapshot(snapshot, current)) throw new Error('These cells have changed since the proposal. Ask again to use the latest data.');
       const newTables = actions.filter(action => action.kind === 'table').map(action => parseRange(action.range));
       if (newTables.length) {

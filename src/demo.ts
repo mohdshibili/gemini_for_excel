@@ -1,10 +1,20 @@
-import { type Action, type Answer, type Selection, columnName, parseRange } from '../shared/contracts';
+import { type Action, type Answer, type ChatRequest, type Selection, columnName, contains, parseRange, sourceSnapshot } from '../shared/contracts';
 import { calculateRange } from '../shared/range-stats';
 
-export function demoAnswer(prompt: string, selection: Selection | null): Answer {
+export const agentExample = 'Calculate revenue for each row, then chart the results';
+
+export function demoAnswer(prompt: string, selection: Selection | null, agent?: ChatRequest['agent']): Answer {
   if (/\b(?:power\s*query|vba|macros?)\b/i.test(prompt)) return { message: 'Connect Gemini in Settings to draft Power Query M or VBA for your task. You can copy the code into Excel’s editor; the task pane does not run it.', actions: [] };
   if (!selection) return { message: 'Choose Whole sheet or Selection to try the sample workbook. With your own API key, you can also ask general Excel questions in No cells mode.', actions: [] };
   const range = parseRange(selection.address);
+  if (agent && prompt === agentExample) {
+    if (!contains(range, parseRange('A1:F9'))) return { message: 'Share A1:F9 to try the two-step revenue example.', actions: [] };
+    const sales = sourceSnapshot(selection, 'A1:F9', []);
+    const [month, , , units, price, revenue] = sales.values[0];
+    if (month !== 'Month' || units !== 'Units' || price !== 'Unit price' || revenue !== 'Revenue') return { message: 'This example needs the original sales headers in A1:F9. Reset the sample workbook or connect Gemini for a different layout.', actions: [] };
+    if (!agent.completed.length) return { ...demoAnswer('Calculate revenue', sales), nextStep: 'Read F2:F9 after calculation and chart each row’s revenue.' };
+    return demoAnswer('Create a column chart of revenue', sales);
+  }
   if (/\bpivot\s*tables?\b/i.test(prompt)) {
     if (!selection.values[0].includes('Region') || !selection.values[0].includes('Revenue') || range.rows < 2) return { message: 'Choose Whole sheet to preview the local example: revenue by region. Connect Gemini for other layouts.', actions: [] };
     return { message: 'This local example groups revenue by region. Excel creates the interactive report on a new worksheet.', actions: [{ kind: 'pivot', label: 'Sample revenue by region', range: selection.address, rows: ['Region'], columns: [], measures: [{ field: 'Revenue', aggregate: 'sum' }] }] };

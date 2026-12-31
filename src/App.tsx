@@ -1,18 +1,19 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowDownToLine, ArrowRight, ArrowUp, Asterisk, ChartColumn, Check, CheckCheck, ChevronDown, Copy, ExternalLink, FileSpreadsheet, Grid2X2, KeyRound, LoaderCircle, MessageSquarePlus, Monitor, Moon, RotateCcw, Settings2, ShieldCheck, Square, Sun, Table2, WandSparkles, X } from 'lucide-react';
-import { type Answer, type CellFormat, type ContextMode, type Selection, DEFAULT_MODEL, MAX_REQUEST_BYTES, columnName, literalCell, modelIdSchema, parseRange, sourceSnapshot, validateAnswer } from '../shared/contracts';
+import { type Answer, type CellFormat, type ChatRequest, type ContextMode, type Selection, DEFAULT_MODEL, MAX_REQUEST_BYTES, columnName, literalCell, modelIdSchema, parseRange, sourceSnapshot } from '../shared/contracts';
 import { connectWorkbook, DemoWorkbook, UnconfirmedWrite, type Workbook } from './workbook';
 import { needsFormulaReview } from './auto-apply';
 import { isCellWrite, summarizeChanges, type ChangeReport } from './change-report';
 import { CellComparison } from './CellComparison';
-import { demoAnswer } from './demo';
+import { agentExample, demoAnswer } from './demo';
+import { runWorksheetTask } from './worksheet-task';
 import { useTheme, type ThemePreference } from './theme';
 import { loadConnection, storeConnection, type Connection } from './connection';
 import { workbookExamples } from './examples';
 import { FORMULA_FILL, FORMULA_TEXT } from './formula-highlight';
 import './styles.css';
 
-type Message = { id: string; role: 'user' | 'assistant'; text: string; answer?: Answer; snapshot?: Selection | null; sample?: boolean; applied?: boolean; editedCopy?: boolean; undone?: boolean; preview?: ChangeReport; report?: ChangeReport; unconfirmed?: boolean; reviewNote?: string };
+type Message = { id: string; role: 'user' | 'assistant'; text: string; answer?: Answer; snapshot?: Selection | null; sample?: boolean; applied?: boolean; editedCopy?: boolean; undone?: boolean; preview?: ChangeReport; report?: ChangeReport; unconfirmed?: boolean; reviewNote?: string; step?: number; stopped?: string };
 const ChartPreview = lazy(() => import('./ChartPreview'));
 const sheetExamples = ['Summarize this data', 'Create a chart', 'Add colors'];
 const generalExamples = ['When should I use XLOOKUP?', 'Explain absolute cell references'];
@@ -36,6 +37,7 @@ export function App() {
   });
   const [contextMode, setContextMode] = useState<ContextMode>('sheet');
   const [busy, setBusy] = useState(false);
+  const [awaitingStep, setAwaitingStep] = useState('');
   const [writeOperation, setWriteOperation] = useState<'apply' | 'undo' | 'highlight' | null>(null);
   const applying = writeOperation !== null;
   const [autoApply, setAutoApply] = useState(false);
@@ -48,6 +50,7 @@ export function App() {
   const [configReady, setConfigReady] = useState(false);
   const [revision, setRevision] = useState(0);
   const controller = useRef<AbortController | null>(null);
+  const approval = useRef<(() => void) | null>(null);
   const requestBusy = useRef(false);
   const writeBusy = useRef(false);
   const contextReadId = useRef(0);
@@ -98,12 +101,25 @@ export function App() {
     const pane = conversation.current;
     if (!pane) return;
     const reply = pane.querySelector('.message:last-child');
-    if (!busy && latest?.preview && !latest.unconfirmed && reply) {
+    if ((awaitingStep || (!busy && latest?.preview)) && !latest?.unconfirmed && reply) {
       // Start a long review at the explanation, keeping the outer workbook in place.
       pane.scrollTop += reply.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
     } else pane.scrollTop = pane.scrollHeight;
-  }, [latest, busy]);
+  }, [latest, busy, awaitingStep]);
   useEffect(() => { if (!notice) return; const timer = setTimeout(() => setNotice(''), 3500); return () => clearTimeout(timer); }, [notice]);
+
+  async function waitForApproval(id: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    setAwaitingStep(id);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const stop = () => reject(signal.reason);
+        signal.addEventListener('abort', stop, { once: true });
+        approval.current = () => { signal.removeEventListener('abort', stop); resolve(); };
+      });
+    } finally { approval.current = null; setAwaitingStep(''); }
+    signal.throwIfAborted();
+  }
 
   async function send(event?: FormEvent, supplied?: string) {
     event?.preventDefault();
@@ -115,6 +131,7 @@ export function App() {
     let snapshot: Selection | null = null;
     const abort = new AbortController();
     const userId = crypto.randomUUID();
+    let lastReply = '';
     controller.current = abort;
     try {
       if (contextMode !== 'none') {
@@ -126,10 +143,10 @@ export function App() {
       const userMessage: Message = { id: userId, role: 'user', text, snapshot };
       setMessages((current) => [...current, userMessage]);
       setPrompt('');
-      let answer: Answer;
-      if (sample) answer = validateAnswer(demoAnswer(text, snapshot), snapshot);
-      else {
-        const payload = JSON.stringify({ prompt: text, model, selection: snapshot, history: messages.slice(-12).map((m) => ({ role: m.role, text: replyText(m).slice(0, 15930) + (m.undone ? '\n[Edit undone. Original cell contents restored.]' : m.unconfirmed ? '\n[Excel could not confirm these changes.]' : m.editedCopy ? '\n[Opened an edited copy. Original unchanged.]' : m.applied ? '\n[Changes applied to the worksheet.]' : '') })) });
+      const history = messages.slice(-12).map((m) => ({ role: m.role, text: replyText(m).slice(0, 15900) + (m.undone ? '\n[Edit undone. Original cell contents restored.]' : m.unconfirmed ? '\n[Excel could not confirm these changes.]' : m.editedCopy ? '\n[Opened an edited copy. Original unchanged.]' : m.applied ? '\n[Changes applied to the worksheet.]' : m.stopped ? '\n[Task stopped before applying this step.]' : '') }));
+      async function plan(selection: Selection | null, agent: ChatRequest['agent']) {
+        if (sample) return demoAnswer(text, selection, agent);
+        const payload = JSON.stringify({ prompt: text, model, selection, history, agent });
         if (new TextEncoder().encode(payload).byteLength > MAX_REQUEST_BYTES) throw new Error('The sheet data and chat exceed 2 MB. Choose Selection to share fewer cells, or start a new conversation.');
         const response = await fetch('/api/chat', {
           method: 'POST', signal: abort.signal,
@@ -138,29 +155,43 @@ export function App() {
         });
         const body = await response.json();
         if (!response.ok) throw new Error(body.error || 'The request failed. Please try again.');
-        answer = validateAnswer(body, snapshot);
+        return body;
       }
-      abort.signal.throwIfAborted();
-      const reply: Message = { id: crypto.randomUUID(), role: 'assistant', text: answer.message, answer, snapshot, sample };
-      if (snapshot && answer.actions.some(isCellWrite)) reply.preview = summarizeChanges(answer.actions, snapshot);
-      if (autoApply && answer.actions.some(action => action.kind === 'pivot')) reply.reviewNote = 'Review required: each PivotTable adds a worksheet.';
-      else if (reply.preview?.replacedFormulas) {
-        const count = reply.preview.replacedFormulas;
-        reply.reviewNote = `Replaces ${count} existing ${count === 1 ? 'formula with a fixed value' : 'formulas with fixed values'}.`;
-      } else if (autoApply && reply.preview?.possiblyReplacesFormula) reply.reviewNote = 'Review required: a destination starts with “=”. Confirm before replacing its contents with a fixed value.';
-      else if (autoApply && snapshot && needsFormulaReview(answer.actions, snapshot)) reply.reviewNote = 'Review required: this plan uses a formula outside Auto-apply’s local arithmetic and aggregate functions.';
-      setMessages((current) => [...current, reply]);
-      if (autoApply && snapshot && answer.actions.length && !reply.reviewNote) await apply(reply);
+      await runWorksheetTask({ source: snapshot, workbook, signal: abort.signal, plan, present: async (answer, observation, step) => {
+        const reply: Message = { id: crypto.randomUUID(), role: 'assistant', text: answer.message, answer, snapshot: observation, sample, step: answer.nextStep || step > 1 ? step : undefined };
+        if (observation && answer.actions.some(isCellWrite)) reply.preview = summarizeChanges(answer.actions, observation);
+        if (autoApply && answer.actions.some(action => action.kind === 'pivot')) reply.reviewNote = 'Review required: each PivotTable adds a worksheet.';
+        else if (reply.preview?.replacedFormulas) {
+          const count = reply.preview.replacedFormulas;
+          reply.reviewNote = `Replaces ${count} existing ${count === 1 ? 'formula with a fixed value' : 'formulas with fixed values'}.`;
+        } else if (autoApply && reply.preview?.possiblyReplacesFormula) reply.reviewNote = 'Review required: a destination starts with “=”. Confirm before replacing its contents with a fixed value.';
+        else if (autoApply && observation && needsFormulaReview(answer.actions, observation)) reply.reviewNote = 'Review required: this plan uses a formula outside Auto-apply’s local arithmetic and aggregate functions.';
+        lastReply = reply.id;
+        setMessages(current => [...current, reply]);
+        if (!observation || !answer.actions.length || (workbook.mode === 'demo' && answer.actions.some(a => a.kind === 'pivot'))) return;
+        if (!autoApply || reply.reviewNote) {
+          if (!answer.nextStep) return;
+          await waitForApproval(reply.id, abort.signal);
+        }
+        const report = await apply(reply);
+        if (!report && answer.nextStep) setMessages(current => current.map(m => m.id === reply.id ? { ...m, stopped: 'Task stopped. This step could not be confirmed.' } : m));
+        return report;
+      } });
     } catch (e) {
-      setMessages(current => current.filter(message => message.id !== userId));
-      setPrompt(text);
+      if (lastReply) {
+        const detail = abort.signal.aborted ? 'Task stopped.' : `Task stopped. ${errorText(e)}`;
+        setMessages(current => current.map(m => m.id === lastReply ? { ...m, stopped: detail } : m));
+      } else {
+        setMessages(current => current.filter(message => message.id !== userId));
+        setPrompt(text);
+      }
       if (abort.signal.aborted) setNotice('Request stopped.');
-      else setError(errorText(e));
+      else if (!lastReply) setError(errorText(e));
     } finally { setBusy(false); requestBusy.current = false; controller.current = null; }
   }
 
   async function apply(message: Message, copy = false) {
-    if (!workbook || !message.snapshot || !message.answer || message.undone || message.applied || message.editedCopy || message.unconfirmed || writeBusy.current) return;
+    if (!workbook || !message.snapshot || !message.answer || message.undone || message.applied || message.editedCopy || message.unconfirmed || message.stopped || writeBusy.current) return;
     writeBusy.current = true;
     setWriteOperation('apply'); setError('');
     try {
@@ -170,6 +201,7 @@ export function App() {
       setMessages((current) => current.map((m) => m.id === message.id ? { ...m, applied: !copy, editedCopy: copy, preview: undefined, report } : m));
       setNotice(copy ? 'Edited copy opened in Excel. Save it to keep your changes.' : workbook.mode === 'demo' ? 'Changes applied to the sample workbook.' : 'Changes applied to your workbook.');
       await refreshSelection();
+      return report;
     } catch (e) {
       if (e instanceof UnconfirmedWrite) setMessages(current => current.map(m => m.id === message.id ? { ...m, unconfirmed: true } : m));
       setError(errorText(e));
@@ -236,19 +268,21 @@ export function App() {
         </header>
         <div className={`chat-scroll${messages.length === 0 ? ' empty' : ''}`} ref={conversation}>
           {!messages.length && <section className="welcome">
-            <h1>{contextMode === 'none' ? 'Ask about Excel.' : contextMode === 'selection' ? 'Ask about these cells.' : 'Ask about your sheet.'}</h1>
+             <h1>{contextMode === 'none' ? 'Ask about Excel.' : 'Give Gemini a task.'}</h1>
+             {contextMode !== 'none' && <p className="agent-intro">{autoApply ? 'Gemini can apply edits and use the results in its next step.' : 'Gemini can work in steps. You review each edit.'}</p>}
             {workbook.mode === 'excel' && configReady && !hasKey ? <button className="welcome-link" onClick={() => setSettings(true)}>Connect your Gemini key <ArrowRight size={14} /></button> :
               <details className="examples"><summary>Example prompts <ChevronDown size={13} /></summary>
-                <div>{(contextMode === 'none' ? generalExamples : sample ? ['Compare revenue by region', 'Calculate revenue', ...sheetExamples.slice(1)] : sheetExamples).map((example) => <button className="starter" key={example} disabled={busy || !configReady} onClick={() => { void send(undefined, example); }}>{example}<ArrowRight size={14} /></button>)}</div>
+                <div>{(contextMode === 'none' ? generalExamples : sample ? ['Compare revenue by region', agentExample, 'Calculate revenue', ...sheetExamples.slice(1)] : [agentExample, ...sheetExamples]).map((example) => <button className="starter" key={example} disabled={busy || !configReady} onClick={() => { void send(undefined, example); }}>{example}<ArrowRight size={14} /></button>)}</div>
               </details>}
           </section>}
           <div className="messages" aria-live="polite" aria-relevant="additions">{messages.map((message) => <article key={message.id} className={`message message--${message.role}`}>
-            {message.role === 'assistant' && <div className="message-byline"><Asterisk size={15} />{message.sample ? 'Local sample' : 'Gemini'}<button className="icon-button" aria-label="Copy response" title="Copy response" onClick={() => { void copy(replyText(message)); }}><Copy size={14} /></button></div>}
+            {message.role === 'assistant' && <div className="message-byline"><Asterisk size={15} />{message.sample ? 'Local sample' : message.step ? 'Gemini agent' : 'Gemini'}{message.step && ` · Step ${message.step}`}<button className="icon-button" aria-label="Copy response" title="Copy response" onClick={() => { void copy(replyText(message)); }}><Copy size={14} /></button></div>}
             <p className="message-text">{message.text}</p>
             {message.answer?.draft && <CodeDraft draft={message.answer.draft} onCopy={copy} />}
-            {!!message.answer?.actions.length && <Proposal message={message} mode={workbook.mode} applying={applying} busy={busy} onApply={(copy) => { void apply(message, copy); }} onUndo={message.applied && message.report && message.report === workbook.undoableReport ? () => { void undo(message); } : undefined} onCopy={() => { void copy(JSON.stringify(message.answer?.actions, null, 2)); }} />}
+            {!!message.answer?.actions.length && <Proposal message={message} mode={workbook.mode} applying={applying} busy={busy} onApprove={awaitingStep === message.id ? () => approval.current?.() : undefined} onStop={() => controller.current?.abort()} onApply={(copy) => { void apply(message, copy); }} onUndo={message.applied && message.report && message.report === workbook.undoableReport ? () => { void undo(message); } : undefined} onCopy={() => { void copy(JSON.stringify(message.answer?.actions, null, 2)); }} />}
+            {message.stopped && <p className="task-outcome" role="status">{message.stopped}{message.applied && ' Applied changes remain in the workbook.'}</p>}
           </article>)}</div>
-          {busy && <div className="thinking" role="status"><Asterisk size={18} className="spin" /><span>{applying ? 'Applying worksheet changes…' : contextMode === 'sheet' ? 'Working with your sheet…' : contextMode === 'selection' ? 'Working with your selection…' : 'Thinking…'}</span></div>}
+          {busy && !awaitingStep && <div className="thinking" role="status"><Asterisk size={18} className="spin" /><span>{applying ? 'Applying worksheet changes…' : latest?.applied && latest.answer?.nextStep ? 'Checking the updated cells for the next step…' : contextMode === 'sheet' ? 'Working with your sheet…' : contextMode === 'selection' ? 'Working with your selection…' : 'Thinking…'}</span></div>}
           {writeOperation === 'undo' && <div className="thinking" role="status"><LoaderCircle size={16} className="spin" />Restoring cell contents…</div>}
         </div>
         <div className="composer-area">
@@ -259,7 +293,7 @@ export function App() {
             <div className="composer-bottom">
               <div className="context-picker"><Grid2X2 size={13} /><select id="context-mode" aria-label="Cells to share with Gemini" value={contextMode} disabled={busy || applying} onChange={(e) => setContextMode(e.target.value as ContextMode)}><option value="sheet">Whole sheet</option><option value="selection">Selection</option><option value="none">No cells</option></select><ChevronDown size={12} /></div>
               <span className="context-detail" title={selection ? `${selection.sheetName}!${selection.address} · ${selection.values.length * selection.values[0].length} cells` : undefined}>{contextMode === 'none' ? '' : selection ? `${selection.sheetName}!${selection.address}` : selectionError ? 'Unavailable' : 'Reading sheet…'}</span>
-              {busy && !applying ? <button type="button" className="send-button" aria-label="Stop request" onClick={() => controller.current?.abort()}><Square size={14} fill="currentColor" /></button> : <button className="send-button" aria-label="Send message" title="Send message (Enter)" type="submit" disabled={!prompt.trim() || !configReady || applying}><ArrowUp size={18} /></button>}
+              {busy ? <button type="button" className="send-button" aria-label="Stop request" title={applying ? 'Stop after the current write' : 'Stop task'} onClick={() => controller.current?.abort()}><Square size={14} fill="currentColor" /></button> : <button className="send-button" aria-label="Send message" title="Send message (Enter)" type="submit" disabled={!prompt.trim() || !configReady || applying}><ArrowUp size={18} /></button>}
             </div>
           </form>
           {contextMode !== 'none' && <div className="edit-options"><label className="edit-mode"><input type="checkbox" checked={autoApply} disabled={busy || applying} onChange={e => setAutoApply(e.target.checked)} />Auto-apply edits<small>{autoApply ? 'Can replace cell contents' : 'Review before writing'}</small></label><button type="button" className="text-button formula-command" disabled={!selection || busy || applying} title={selection ? `Highlight formulas in ${selection.sheetName}!${selection.address}` : undefined} onClick={() => { void highlightExisting(); }}><span aria-hidden="true">ƒx</span>{writeOperation === 'highlight' ? 'Highlighting…' : 'Highlight formulas'}</button></div>}
@@ -282,7 +316,7 @@ function CodeDraft({ draft, onCopy }: { draft: NonNullable<Answer['draft']>; onC
   </section>;
 }
 
-function Proposal({ message, mode, applying, busy, onApply, onCopy, onUndo }: { message: Message; mode: Workbook['mode']; applying: boolean; busy: boolean; onApply: (copy?: boolean) => void; onCopy: () => void; onUndo?: () => void }) {
+function Proposal({ message, mode, applying, busy, onApprove, onStop, onApply, onCopy, onUndo }: { message: Message; mode: Workbook['mode']; applying: boolean; busy: boolean; onApprove?: () => void; onStop: () => void; onApply: (copy?: boolean) => void; onCopy: () => void; onUndo?: () => void }) {
   const actions = message.answer!.actions;
   const charts = actions.filter((action) => action.kind === 'chart').length;
   const tables = actions.filter((action) => action.kind === 'table').length;
@@ -303,7 +337,9 @@ function Proposal({ message, mode, applying, busy, onApply, onCopy, onUndo }: { 
   else if (message.undone) { stateLabel = 'Original contents restored'; applyLabel = 'Undone'; }
   else if (message.editedCopy) { stateLabel = 'Edited copy opened'; applyLabel = 'Copy opened'; }
   else if (message.applied) { stateLabel = 'Applied changes'; applyLabel = chartOnly ? 'Chart created' : 'Applied'; }
-  const canCopyFile = mode === 'excel' && actions.every(action => isCellWrite(action) || action.kind === 'chart') && !needsFormulaReview(actions, message.snapshot!) && Office.context.requirements.isSetSupported('CompressedFile', '1.1') && Office.context.requirements.isSetSupported('ExcelApi', '1.8') && typeof Office.context.document.getFileAsync === 'function';
+  else if (message.stopped) { stateLabel = 'Task stopped'; applyLabel = 'Stopped'; }
+  else if (onApprove) applyLabel = 'Apply and continue';
+  const canCopyFile = !message.answer?.nextStep && mode === 'excel' && actions.every(action => isCellWrite(action) || action.kind === 'chart') && !needsFormulaReview(actions, message.snapshot!) && Office.context.requirements.isSetSupported('CompressedFile', '1.1') && Office.context.requirements.isSetSupported('ExcelApi', '1.8') && typeof Office.context.document.getFileAsync === 'function';
   return <div className={`proposal ${finished ? 'proposal--applied' : ''}`}>
     <div className="proposal-heading"><span>{chartOnly ? <ChartColumn size={16} /> : formatOnly ? <WandSparkles size={16} /> : <Table2 size={16} />}{stateLabel}</span><span>{[cells ? `${cells} ${cells === 1 ? 'cell' : 'cells'}` : '', tables ? `${tables} table${tables > 1 ? 's' : ''}` : '', pivots ? `${pivots} PivotTable${pivots > 1 ? 's' : ''}` : '', charts ? `${charts} chart${charts > 1 ? 's' : ''}` : '', formats ? `${formats} style${formats > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</span></div>
     {message.reviewNote && !finished && <p className="review-note">{message.reviewNote}</p>}
@@ -318,8 +354,10 @@ function Proposal({ message, mode, applying, busy, onApply, onCopy, onUndo }: { 
       </dl></div> : action.kind === 'table' ? <p className="proposal-note">{mode === 'excel' ? 'Excel table with headers and column filters.' : 'Table in the sample grid. Excel adds column filters in the workbook.'}</p> : action.kind === 'format' ? <FormatPreview format={action.format} /> : <div className="proposal-table-scroll"><table className="proposal-table"><caption className="sr-only">{action.label}: {action.range}</caption><thead><tr><th scope="col" aria-label="Row" />{action.cells[0].map((_, ci) => <th scope="col" key={ci}>{columnName(parseRange(action.range).startCol + ci)}</th>)}</tr></thead><tbody>{action.cells.slice(0, 30).map((row, ri) => <tr key={ri}><th scope="row">{parseRange(action.range).startRow + ri + 1}</th>{row.map((cell, ci) => <td key={ci} className={typeof cell === 'number' ? 'numeric' : action.kind === 'formulas' ? 'formula-cell' : undefined}>{String(cell)}</td>)}</tr>)}</tbody></table>{action.cells.length > 30 && <p className="truncated-note">Showing 30 of {action.cells.length} rows. Copy the proposal to review all cells.</p>}</div>}
     </details>)}
     {!compareFirst && compare}
+    {message.answer?.nextStep && !finished && !message.stopped && !message.unconfirmed && <p className="agent-next"><strong>Next:</strong> {message.answer.nextStep}</p>}
     <div className="proposal-actions">
-      {previewOnly ? <span className="pivot-hint">Open the add-in in Excel to create this report.</span> : <button className="primary-button" disabled={finished || message.unconfirmed || applying || busy} onClick={() => onApply()}>{finished ? <CheckCheck size={16} /> : applying ? <LoaderCircle size={16} className="spin" /> : chartOnly ? <ChartColumn size={16} /> : <Check size={16} />}{applyLabel}</button>}
+      {previewOnly ? <span className="pivot-hint">Open the add-in in Excel to create this report.</span> : <button className="primary-button" disabled={finished || !!message.stopped || message.unconfirmed || applying || (busy && !onApprove)} onClick={onApprove ?? (() => onApply())}>{finished ? <CheckCheck size={16} /> : applying ? <LoaderCircle size={16} className="spin" /> : chartOnly ? <ChartColumn size={16} /> : <Check size={16} />}{applyLabel}</button>}
+      {onApprove && <button className="secondary-button" onClick={onStop}>Stop task</button>}
       {onUndo && <button className="secondary-button" disabled={applying || busy} onClick={onUndo}><RotateCcw size={15} aria-hidden="true" />Undo cell edit</button>}
       {canCopyFile && !finished && !message.unconfirmed && <button className="secondary-button" disabled={applying || busy} onClick={() => onApply(true)}>Open edited copy</button>}
       <button className="icon-button" aria-label="Copy complete proposal" title="Copy complete proposal" onClick={onCopy}><Copy size={16} /></button>

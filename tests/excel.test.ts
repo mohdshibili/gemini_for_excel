@@ -50,15 +50,32 @@ function host(values: (string | number)[][] = [[5, 10]], address = 'A1:B1') {
   const pivot = { hierarchies: { getItem: vi.fn((name: string) => ({ name })) }, rowHierarchies: { add: vi.fn() }, columnHierarchies: { add: vi.fn() }, dataHierarchies: { add: vi.fn(() => dataField) } };
   const report = { getRange: vi.fn(() => ({ address: 'Report!A1' })), pivotTables: { add: vi.fn(() => pivot) }, activate: vi.fn() };
   const addSheet = vi.fn(() => report);
-  const run = vi.fn(async (callback: (context: unknown) => Promise<unknown>) => callback({ workbook: { getSelectedRange, worksheets: { getItem, getActiveWorksheet, add: addSheet } }, sync }));
+  const application = { load: vi.fn(), calculationMode: 'Automatic', calculationState: 'Done' };
+  const run = vi.fn(async (callback: (context: unknown) => Promise<unknown>) => callback({ workbook: { application, getSelectedRange, worksheets: { getItem, getActiveWorksheet, add: addSheet } }, sync }));
   vi.stubGlobal('Excel', { run, HorizontalAlignment: { left: 'Left', center: 'Center', right: 'Right' }, ChartType: { columnClustered: 'ColumnClustered', barClustered: 'BarClustered', line: 'Line', pie: 'Pie' }, ChartSeriesBy: { columns: 'Columns' } });
   const supported = vi.fn(() => true);
   vi.stubGlobal('Office', { context: { requirements: { isSetSupported: supported } } });
-  return { conditional, target, original, getItem, getSelectedRange, getActiveWorksheet, sheet, sync, run, chart, chartAdd, firstSeries, nextSeries, supported, addSheet, report, pivot, dataField };
+  return { application, conditional, target, original, getItem, getSelectedRange, getActiveWorksheet, sheet, sync, run, chart, chartAdd, firstSeries, nextSeries, supported, addSheet, report, pivot, dataField };
 }
 const snapshot: Selection = { sheetId: 'sheet-id', sheetName: 'Sales', address: 'A1:B1', values: [[5, 10]], formulas: [[5, 10]] };
 
 describe('Office.js writes', () => {
+  it('observes the original worksheet by ID, checks calculation and never follows the active selection or tab', async () => {
+    const mock = host(), book = new ExcelWorkbook(), signal = new AbortController().signal;
+    const actions = [{ kind: 'formulas' as const, range: 'B1', label: 'Double', cells: [['=A1*2']] }];
+    mock.original.formulas = [[5, '=A1*2']];
+    for (const pinned of [snapshot, { ...snapshot, scope: 'sheet' as const }]) {
+      const after = await book.readAfterStep(pinned, actions, signal);
+      expect(after).toMatchObject({ sheetId: snapshot.sheetId, values: [[5, 10]], formulas: [[5, '=A1*2']] });
+      expect(mock.getItem).toHaveBeenCalledWith(pinned.sheetId);
+    }
+    expect(mock.getSelectedRange).not.toHaveBeenCalled();
+    expect(mock.getActiveWorksheet).not.toHaveBeenCalled();
+    mock.application.calculationMode = 'Manual';
+    await expect(book.readAfterStep(snapshot, actions, signal)).rejects.toThrow('automatic calculation');
+    mock.original.values = [[5, 10]];
+    await expect(book.readAfterStep(snapshot, [{ kind: 'values', range: 'B1', label: 'Total', cells: [[10]] }], signal)).resolves.toMatchObject({ values: [[5, 10]] });
+  });
   it('recovers the blank Sheet1!A1 request through the Pages API and writes the whole matrix in Excel', async () => {
     const mock = host([['']], 'A1');
     mock.original.isNullObject = true;

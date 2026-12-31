@@ -1,9 +1,9 @@
 import { getQuickJSWASMModule, type QuickJSHandle } from '@cf-wasm/quickjs';
 import { z } from 'zod';
-import { MAX_ACTIONS, MAX_REQUEST_BYTES, parseRange, type Selection } from '../shared/contracts';
+import { MAX_ACTIONS, MAX_REQUEST_BYTES, nextStepSchema, parseRange, type Selection } from '../shared/contracts';
 import { validateGeneratedPlan } from './generated-plan';
 
-const programSchema = z.object({ message: z.string().min(1).max(16000), script: z.string().min(1).max(32000), actions: z.array(z.never()).length(0).optional() }).strict();
+const programSchema = z.object({ message: z.string().min(1).max(16000), script: z.string().min(1).max(32000), actions: z.array(z.never()).length(0).optional(), nextStep: nextStepSchema.optional() }).strict();
 
 // These helpers live entirely inside QuickJS. They build data; none has a host callback.
 const helpers = `
@@ -88,7 +88,9 @@ export async function runWorksheetProgram(input: unknown, snapshot: Selection, s
         if (vm.typeof(result.value) !== 'string') throw new Error('The worksheet script did not return a plan.');
         const text = vm.getString(result.value);
         if (text.length > MAX_REQUEST_BYTES || new TextEncoder().encode(text).length > MAX_REQUEST_BYTES) throw new Error('The generated worksheet plan exceeds 2 MB.');
-        return validateGeneratedPlan(JSON.parse(text), snapshot);
+        const plan = JSON.parse(text);
+        if (program.nextStep) plan.nextStep = program.nextStep;
+        return validateGeneratedPlan(plan, snapshot);
       } finally { result.value.dispose(); }
     } finally { vm.dispose(); }
   } finally { runtime.dispose(); }

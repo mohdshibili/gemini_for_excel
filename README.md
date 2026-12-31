@@ -1,6 +1,6 @@
 # Gemini for Excel
 
-A Gemini agent for Excel. Describe a worksheet task in plain English: Gemini can compute from the shared rows, write results, create native Excel tables and charts, and format them in one request. Review the changes first or turn on **Auto-apply edits** below the prompt for the current pane session.
+A Gemini agent for Excel. Give it a goal such as “Calculate revenue for each row, then chart the results.” The agent can write the formulas, read back Excel’s calculated values, then build a chart from those values. Review each step by default or turn on **Auto-apply edits** below the prompt for the current pane session.
 
 The browser preview includes an interactive sample workbook and clearly labeled local sample responses. Connecting a Gemini key enables real responses in either the browser preview or Excel.
 
@@ -77,6 +77,7 @@ Once deployed, download **`https://YOUR-PROJECT.pages.dev/manifest.xml`** and up
 
 ### Example prompts
 
+- In the browser sample, choose **Example prompts → Calculate revenue for each row, then chart the results** to try a two-step task without an API key. Choose **Apply and continue** to write the formulas, then **Create chart** after reviewing the calculated data.
 - With a blank rectangle selected: “Fill this selection with fictional sales orders and turn it into an Excel table.”
 - With **Whole sheet** selected: “Total revenue by region, write the summary below the data, and chart it.”
 - On an empty sheet: “Create sample data.” Small datasets can be returned as rows directly. If Gemini twice fails to provide a usable plan for a plain sample-data request in a new conversation, the add-in offers its labeled, built-in fictional sales data.
@@ -99,6 +100,7 @@ Once deployed, download **`https://YOUR-PROJECT.pages.dev/manifest.xml`** and up
 - A generated grid can mix numbers, booleans, literal text, calendar dates and live formulas, regardless of its column labels. Dates and formulas are explicit. The server batches cells into rectangular writes; dates use Excel’s `DATE` function and a date format. Formulas still go through the ordinary review and verification flow.
 - Gemini can request up to two read-only calculator rounds and correct a rejected plan or tool call once. If correction fails, it can give manual Excel steps or ask a clarifying question in a final reply that cannot edit the workbook. This allows at most five model calls within one 60-second deadline. A failed plan writes nothing. Failed generation restores the draft without duplicating the user’s message on retry.
 - **Auto-apply edits** is off by default and resets on reopening the pane. When on, validated edits can overwrite cells and the task pane records the applied operations and ranges. Arithmetic and simple aggregates using local cells can be applied automatically; other formula plans stay in review. No cells mode cannot write. A partially confirmed Excel write is never automatically replayed.
+- A task can span **up to four steps**. When later work needs a write’s result, the proposal shows **Next**. **Apply and continue** applies the current step and sends Gemini the same goal, a receipt of applied operations, and fresh data from the original worksheet or selection. Excel should be in Automatic calculation mode for follow-ups after cell writes. The final proposal needs no extra model call. **Stop task** cancels pending work; a write already in progress can finish. Applied edits stay visible in chat if a later step fails or is stopped. Each step uses the same review and range limits; **Open edited copy** is available only for eligible final proposals.
 - Validates model output on the server and again before applying. Proposals stay pinned to the original worksheet ID even if the active sheet or selection moves. Selection-mode edits stay inside that range. Whole-sheet proposals may add data to empty destinations elsewhere on the same sheet; these destinations are checked before writing.
 - Checks the original cell values and formulas before writing; stale proposals are rejected. Excel coauthoring changes can still occur between the check and write because Office.js does not offer transactional compare-and-swap.
 - **Compare cell changes** shows the original and proposed contents side by side before you apply. Page through every changed address; unchanged cells are counted separately. After applying, the pane checks the written cells and inputs outside the write in the shared range. An unconfirmed write cannot be replayed. Replacing an existing formula with a fixed value requires review even with Auto-apply enabled.
