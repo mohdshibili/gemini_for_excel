@@ -165,7 +165,17 @@ try {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
     return result.result.value;
   };
-  const wait = (condition) => evaluate(`new Promise((resolve, reject) => { const end = Date.now() + 15000; function check() { if (${condition}) return resolve(true); if (Date.now() > end) return reject(new Error('Condition timed out: ' + ${JSON.stringify(condition)})); requestAnimationFrame(check); } check(); })`);
+  const wait = async (condition) => {
+    const deadline = Date.now() + 15000;
+    for (;;) {
+      try {
+        return await evaluate(`new Promise((resolve, reject) => { function check() { if (${condition}) return resolve(true); if (Date.now() > ${deadline}) return reject(new Error('Condition timed out: ' + ${JSON.stringify(condition)})); requestAnimationFrame(check); } check(); })`);
+      } catch (error) {
+        // A navigation can replace the document between its start and our first check.
+        if (Date.now() >= deadline || !/target navigated or closed|execution context was destroyed|cannot find context with specified id/i.test(error.message)) throw error;
+      }
+    }
+  };
   const click = async (selector) => {
     const element = `document.querySelector(${JSON.stringify(selector)})`;
     await wait(`${element} && !${element}.disabled`);
@@ -277,8 +287,26 @@ try {
     }
   }
 
-  // Match the real task pane, including a dark Excel host on a light OS.
   mockHost = true;
+  // A connected browser workbook must show all cells that it accepts, including
+  // new rows and columns beyond the initial six-column sample.
+  await openPane();
+  await send('Page.navigate', { url: `${process.env.CHECK_URL || 'http://localhost:3000'}/demo` });
+  await wait('document.querySelector(".browser-host .starter:not(:disabled)")');
+  await submit('Create a monthly sales table');
+  await click('.proposal .primary-button');
+  await wait('document.querySelector(".proposal .primary-button").textContent === "Applied"');
+  await click('[aria-label="G14: 29000"]');
+  await wait('document.querySelector("#range").value === "G14"');
+  await evaluate(`const field = document.querySelector('#range'); field.focus(); field.select()`);
+  await send('Input.insertText', { text: 'I31' });
+  await evaluate('document.querySelector(".sheet-toolbar form").requestSubmit()');
+  await click('[aria-label="I31: empty"]');
+  assert.equal(await evaluate('document.querySelector(".spreadsheet tbody").rows.length'), 31);
+  await evaluate(`document.querySelector('[aria-label="I31: empty"]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))`);
+  await wait('document.querySelector("#range").value === "H31"');
+  console.log('PASS connected browser sample: wider writes, grid growth and keyboard selection through row 31');
+  // Match the real task pane, including a dark Excel host on a light OS.
   await mediaTheme('light');
   for (const width of [600, 390, 320]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });

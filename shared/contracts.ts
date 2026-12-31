@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export const MAX_CELLS = 2000;
+export const MAX_ACTIONS = 8;
 export const MAX_SHEET_CELLS = 20000;
 export const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 export type ContextMode = 'sheet' | 'selection' | 'none';
@@ -124,7 +125,7 @@ export type PivotAction = z.infer<typeof pivotActionSchema>;
 export const actionSchema = z.discriminatedUnion('kind', [cellActionSchema, chartActionSchema, formatActionSchema, tableActionSchema, pivotActionSchema]);
 export type Action = z.infer<typeof actionSchema>;
 const draftSchema = z.object({ language: z.enum(['power-query-m', 'vba']), code: z.string().trim().min(1).max(16000) }).strict();
-export const answerSchema = z.object({ message: z.string().min(1).max(16000), actions: z.array(actionSchema).max(8), draft: draftSchema.optional() })
+export const answerSchema = z.object({ message: z.string().min(1).max(16000), actions: z.array(actionSchema).max(MAX_ACTIONS), draft: draftSchema.optional() })
   .refine(answer => !answer.draft || !answer.actions.length, 'A code draft is for manual use and cannot include workbook actions.');
 export type Answer = z.infer<typeof answerSchema>;
 

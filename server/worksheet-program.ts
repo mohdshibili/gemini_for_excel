@@ -1,6 +1,7 @@
 import { getQuickJSWASMModule, type QuickJSHandle } from '@cf-wasm/quickjs';
 import { z } from 'zod';
-import { MAX_REQUEST_BYTES, parseRange, validateAnswer, type Selection } from '../shared/contracts';
+import { MAX_ACTIONS, MAX_REQUEST_BYTES, parseRange, type Selection } from '../shared/contracts';
+import { validateGeneratedPlan } from './generated-plan';
 
 const programSchema = z.object({ message: z.string().min(1).max(16000), script: z.string().min(1).max(32000), actions: z.array(z.never()).length(0).optional() }).strict();
 
@@ -22,7 +23,7 @@ function range(row, col, height, width) {
   return height === 1 && width === 1 ? first : first + ':' + cell(row+height-1,col+width-1);
 }
 function emit(action) {
-  if (actions.length >= 8) throw Error('Too many operations');
+  if (actions.length >= ${MAX_ACTIONS}) throw Error('Too many operations');
   actions.push(action); return action.range;
 }
 function put(kind, cells, row, col, label) {
@@ -87,7 +88,7 @@ export async function runWorksheetProgram(input: unknown, snapshot: Selection, s
         if (vm.typeof(result.value) !== 'string') throw new Error('The worksheet script did not return a plan.');
         const text = vm.getString(result.value);
         if (text.length > MAX_REQUEST_BYTES || new TextEncoder().encode(text).length > MAX_REQUEST_BYTES) throw new Error('The generated worksheet plan exceeds 2 MB.');
-        return validateAnswer(JSON.parse(text), snapshot);
+        return validateGeneratedPlan(JSON.parse(text), snapshot);
       } finally { result.value.dispose(); }
     } finally { vm.dispose(); }
   } finally { runtime.dispose(); }

@@ -86,6 +86,40 @@ describe('Office.js writes', () => {
     expect(mock.original.values).toEqual(cells);
     expect(mock.sheet.tables.add).toHaveBeenCalledExactlyOnceWith(mock.original, true);
   });
+  it('creates the requested 20-row sales table when the third Gemini action has no preview label', async () => {
+    const mock = host([['']], 'A1');
+    mock.original.isNullObject = true;
+    const book = new ExcelWorkbook();
+    const selection = await book.readSheet();
+    const prompt = 'create a data table of sales of 20 rows of items, which have date, zone, sales person, category, type, payment type, unit price ($), quantity and total as columns';
+    const headers = ['Date', 'Zone', 'Sales Person', 'Category', 'Type', 'Payment Type', 'Unit Price ($)', 'Quantity', 'Total'];
+    const rows = Array.from({ length: 20 }, (_, i) => {
+      const price = 10.25 + i, quantity = 1 + i % 4;
+      return [46023 + i, 'East', 'Alex', 'Office', 'Retail', 'Card', price, quantity, price * quantity];
+    });
+    const cells = [headers, ...rows];
+    const actions = [
+      { kind: 'values', label: 'Fictional sales', startCell: 'A1', cells },
+      { kind: 'format', label: 'Sale dates', range: 'A2:A21', format: { numberFormat: 'yyyy-mm-dd' } },
+      { kind: 'table', range: 'A1:I21' },
+    ];
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ output_text: JSON.stringify({ message: '20 fictional sales records.', actions }) }));
+    const request = new Request('https://excel.test/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-gemini-key': 'test' }, body: JSON.stringify({ prompt, selection }) });
+    const response = await handlePagesApi(request, {}, (input, key, model, signal) => generateAnswer(input, key, model, signal, fetcher));
+    const answer = await response.json();
+    expect(response.status, JSON.stringify(answer)).toBe(200);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(answer.actions[2]).toEqual({ kind: 'table', range: 'A1:I21', label: 'Create Excel table' });
+
+    const dest = cellContents(cells.map(row => row.map(() => '')));
+    const dates = { numberFormat: [] };
+    const originalGet = mock.sheet.getRange.getMockImplementation()!;
+    mock.sheet.getRange.mockImplementation(address => address === 'A1:I21' ? dest : address === 'A2:A21' ? dates : originalGet(address));
+    await book.apply(answer.actions, selection);
+    expect(dest.values).toEqual(cells);
+    expect(dates.numberFormat).toEqual(rows.map(() => ['yyyy-mm-dd']));
+    expect(mock.sheet.tables.add).toHaveBeenCalledExactlyOnceWith(dest, true);
+  });
   it('uses the pinned worksheet ID, escapes literal formulas and tolerates sheet renaming', async () => {
     const mock = host();
     await new ExcelWorkbook().apply([{ label: 'Literal text', kind: 'values', range: 'A1', cells: [['=not_a_formula']] }], snapshot);

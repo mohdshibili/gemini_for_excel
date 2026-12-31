@@ -51,25 +51,44 @@ abstract class WorkbookSession {
   }
 }
 
+const sampleGridLimit = parseRange('A1:T100');
+
+function sampleRange(address: string) {
+  const range = parseRange(address);
+  if (!contains(sampleGridLimit, range)) throw new Error('The browser sample supports A1:T100. Open the add-in in Excel for a full-size worksheet.');
+  return range;
+}
+
 export class DemoWorkbook extends WorkbookSession implements Workbook {
   private formulaCells = new Set<string>();
   mode = 'demo' as const;
   data: Matrix = structuredClone(sampleData);
   formulas: Matrix = structuredClone(sampleData);
   address = 'A1:F9';
+  visibleRows = 20;
+  visibleColumns = 6;
   charts: { id: string; action: ChartAction; snapshot: Selection }[] = [];
   tables: string[] = [];
   formats = new Map<string, CellFormat>();
   listeners = new Set<() => void>();
   private changed() { for (const callback of this.listeners) callback(); }
   subscribe(callback: () => void) { this.listeners.add(callback); return () => { this.listeners.delete(callback); }; }
+  private showRange(range: ReturnType<typeof parseRange>) {
+    this.visibleRows = Math.max(this.visibleRows, range.endRow + 1);
+    this.visibleColumns = Math.max(this.visibleColumns, range.endCol + 1);
+  }
   select(address: string) {
-    const r = parseRange(address);
-    if (r.endRow >= 20 || r.endCol >= 6) throw new Error('The sample workbook has cells A1:F20.');
+    const r = sampleRange(address);
+    this.showRange(r);
     this.address = `${columnName(r.startCol)}${r.startRow + 1}${r.rows * r.cols === 1 ? '' : `:${columnName(r.endCol)}${r.endRow + 1}`}`;
     this.changed();
   }
-  reset() { this.lastEdit = undefined; this.formulaCells.clear(); this.data = structuredClone(sampleData); this.formulas = structuredClone(sampleData); this.charts = []; this.tables = []; this.formats.clear(); this.address = 'A1:F9'; this.changed(); }
+  reset() {
+    this.lastEdit = undefined; this.formulaCells.clear();
+    this.data = structuredClone(sampleData); this.formulas = structuredClone(sampleData);
+    this.charts = []; this.tables = []; this.formats.clear();
+    this.address = 'A1:F9'; this.visibleRows = 20; this.visibleColumns = 6; this.changed();
+  }
   private snapshot(address: string): Selection {
     const r = parseRange(address);
     const slice = (matrix: Matrix) => Array.from({ length: r.rows }, (_, row) => Array.from({ length: r.cols }, (_, col) => matrix[row + r.startRow]?.[col + r.startCol] ?? ''));
@@ -114,20 +133,20 @@ export class DemoWorkbook extends WorkbookSession implements Workbook {
     const current = snapshot.scope === 'sheet' ? await this.readSheet() : this.snapshot(snapshot.address);
     if (!sameSnapshot(snapshot, current)) throw new Error('These cells have changed since the proposal. Ask again to use the latest data.');
     for (const action of actions) {
-      const range = parseRange(action.range);
-      if (range.endRow >= 20 || range.endCol >= 6) throw new Error('The browser sample supports A1:F20. Open the add-in in Excel for a full-size worksheet.');
+      const range = sampleRange(action.range);
       if (action.kind === 'table' && this.tables.some(table => intersects(parseRange(table), range))) throw new Error('An existing table overlaps this destination. Choose empty cells or update the existing table.');
     }
     for (const block of blocks) block.wasFormula = this.flags(block.written.range, block.formulas);
     this.lastEdit = undefined;
     for (const [index, action] of actions.entries()) {
       if (action.kind === 'pivot') continue; // Preflight above rejects the entire plan in the demo.
+      const r = parseRange(action.range);
+      this.showRange(r);
       if (action.kind === 'table') { this.tables.push(action.range); continue; }
       if (action.kind === 'chart') {
         this.charts.push({ id: crypto.randomUUID(), action: structuredClone(action), snapshot: sourceSnapshot(snapshot, action.range, actions.slice(0, index)) });
         continue;
       }
-      const r = parseRange(action.range);
       if (action.kind === 'format') {
         for (let row = r.startRow; row <= r.endRow; row++) for (let col = r.startCol; col <= r.endCol; col++) {
           const key = `${row}:${col}`;

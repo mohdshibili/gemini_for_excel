@@ -46,6 +46,57 @@ describe('Worksheet programs', () => {
     }
   });
 
+  it('supplies preview labels for script actions without converting their cell contents or format options', async () => {
+    const script = `const dest = write([['Item','Quantity'],['Pens',4]],0,0,null);
+      format(dest,{autofitColumns:true},'   '); table(dest,{name:'Orders'});`;
+    const answer = await program(script);
+    expect(answer.actions.map(action => action.label)).toEqual(['Write values', 'Format cells', 'Create Excel table']);
+    expect(answer.actions[0]).toMatchObject({ cells: [['Item', 'Quantity'], ['Pens', 4]], range: 'BI12:BJ13' });
+    await expect(program(script.replace('autofitColumns:true', "autofitColumns:'yes'"))).rejects.toThrow();
+  });
+
+  it('expands an anchored data table into a validated write and native table, keeping the supplied caption', async () => {
+    const request = { selection: snapshot, prompt: 'Make a small inventory table', history: [] };
+    const cells = [['Item', 'Quantity'], ['Pens', 4]];
+    const action = { kind: 'table', startCell: 'BJ14', label: 'Inventory', cells };
+    const run = (actions: unknown[], selection: Selection | null = snapshot) => generateAnswer({ ...request, selection }, 'test', 'gemini-test', signal,
+      async () => reply({ message: 'Inventory records.', actions }));
+    expect((await run([action])).actions).toEqual([
+      { kind: 'values', range: 'BJ14:BK15', label: 'Write values', cells },
+      { kind: 'table', range: 'BJ14:BK15', label: 'Inventory' },
+    ]);
+    expect((await run([{ kind: 'formulas', label: 'x'.repeat(161), startCell: 'BJ14', cells: [['=2*4']] }])).actions[0])
+      .toEqual({ kind: 'formulas', label: 'Write formulas', range: 'BJ14', cells: [['=2*4']] });
+    for (const bad of [{ ...action, startCell: 'BO23' }, { ...action, cells: [['Item', 'item'], ['Pens', 4]] },
+      { ...action, startCell: undefined, range: 'BJ14:BK15' }, { ...action, range: 'BJ14:BK15' }, { ...action, kind: 'invented' }]) {
+      await expect(run([bad])).rejects.toThrow('Automatic correction');
+    }
+    await expect(run([action], null)).rejects.toThrow('without an attached');
+    const formats = Array(7).fill({ kind: 'format', range: 'BJ14', format: { bold: true } });
+    await expect(run([action, ...formats])).rejects.toThrow('Automatic correction');
+    await expect(run([...formats, ...formats])).rejects.toThrow('at most 8 operations');
+  });
+
+  it('applies a wider generated table below the browser sample and preserves its existing rows', async () => {
+    const book = new DemoWorkbook(), before = await book.readSheet();
+    const script = `const data=[['Date','Zone','Sales Person','Category','Type','Payment Type','Unit Price ($)','Quantity','Total']];
+      for(let i=0;i<20;i++) data.push([46023+i,'West','Jules','Books','Retail','Card',7.5,i+1,7.5*(i+1)]);
+      const dest=write(data,10,0); format(range(11,6,20,1),{numberFormat:'$#,##0.00'}); table(dest,true);`;
+    const { actions } = await program(script, before);
+    await expect(book.apply([...actions, { kind: 'format', label: 'Too far', range: 'U1', format: { bold: true } }], before)).rejects.toThrow('A1:T100');
+    expect(book.visibleRows).toBe(20);
+    expect(book.tables).toEqual([]);
+    await book.apply(actions, before);
+    expect(book.tables).toEqual(['A11:I31']);
+    expect(book.data.slice(0, 9)).toEqual(before.values);
+    expect([book.visibleRows, book.visibleColumns]).toEqual([31, 9]);
+    book.select('I31');
+    expect((await book.readSelection()).values).toEqual([[150]]);
+    book.reset();
+    expect([book.visibleRows, book.visibleColumns]).toEqual([20, 6]);
+    expect(await book.readSheet()).toEqual(before);
+  });
+
   it('validates PivotTable fields against staged values and rejects conflicting layouts and later source edits', async () => {
     const create = `const dest=write([['Region','Product','Units'],['North','Lamp',4]]); pivot(dest,['Region'],[{field:'Units',aggregate:'sum'}],['Product']);`;
     const answer = await program(create, emptySheet);
